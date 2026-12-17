@@ -113,6 +113,14 @@ function getItemImg(item) {
   return item?.polished_image_data || state.imageUrls[item?.image_path] || '';
 }
 
+function getItemImg2(item) {
+  return item?.polished_image_data_2 || (item?.image_path_2 ? state.imageUrls[item.image_path_2] : '') || '';
+}
+
+function hasSecondPhoto(item) {
+  return Boolean(item?.polished_image_data_2 || item?.image_path_2);
+}
+
 function formatDaysAgo(iso) {
   if (!iso) return 'недавно';
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -212,10 +220,12 @@ async function loadAllData() {
     state.items = items;
     state.outfits = outfits;
 
-    // Resolve signed URLs for closet photos that don't yet have polished_image_data
-    const paths = items
-      .filter((i) => !i.polished_image_data && i.image_path)
-      .map((i) => i.image_path);
+    // Resolve signed URLs for closet photos (front + optional back) that don't yet have polished_image_data
+    const paths = [];
+    for (const i of items) {
+      if (!i.polished_image_data && i.image_path) paths.push(i.image_path);
+      if (!i.polished_image_data_2 && i.image_path_2) paths.push(i.image_path_2);
+    }
     if (paths.length) {
       const urls = await resolveImageUrls(paths);
       Object.assign(state.imageUrls, urls);
@@ -838,6 +848,7 @@ function renderCloset() {
         <div class="item-card ${it.in_laundry ? 'is-laundry' : ''}" data-item-id="${esc(it.id)}">
           <div class="item-photo-box">
             <img src="${esc(img)}" alt="${esc(it.name)}" loading="lazy" />
+            ${hasSecondPhoto(it) ? `<span class="card-multi-badge" title="Есть 2 фото (перед + спинка)">📷 2</span>` : ''}
             <button type="button" class="card-laundry-btn ${it.in_laundry ? 'active' : ''}"
               data-toggle-laundry="${esc(it.id)}"
               title="${it.in_laundry ? 'Вернуть из стирки' : 'Отправить в стирку'}">🧺</button>
@@ -1207,13 +1218,15 @@ $('wishlist-list').addEventListener('click', (e) => {
   showToast('Убрала из вишлиста');
 });
 
-// -------- ADD ITEM FLOW (PHOTO + AGENT NOTE ONLY) --------
+// -------- ADD ITEM FLOW (1 OR 2 PHOTOS + AGENT NOTE ONLY) --------
 
 function openAddModal() {
   state.draft = null;
   $('add-step-pick').classList.remove('hidden');
   $('add-step-review').classList.add('hidden');
   $('rev-agent-note').value = '';
+  $('photo-side-switcher').classList.add('hidden');
+  $('add-photo2-row').classList.remove('hidden');
   openModal('add-modal');
 }
 
@@ -1228,20 +1241,57 @@ $('btn-choose-gallery').addEventListener('click', () => {
 });
 $('btn-retake-photo').addEventListener('click', openAddModal);
 
+$('btn-add-photo2-cam').addEventListener('click', () => {
+  $('input-photo2-camera').value = '';
+  $('input-photo2-camera').click();
+});
+$('btn-add-photo2-gal').addEventListener('click', () => {
+  $('input-photo2-gallery').value = '';
+  $('input-photo2-gallery').click();
+});
+
 $('input-camera').addEventListener('change', (e) => {
   if (e.target.files?.[0]) startPhotoPipeline(e.target.files[0]);
 });
 $('input-gallery').addEventListener('change', (e) => {
   if (e.target.files?.[0]) startPhotoPipeline(e.target.files[0]);
 });
+$('input-photo2-camera').addEventListener('change', (e) => {
+  if (e.target.files?.[0]) addSecondDraftPhoto(e.target.files[0]);
+});
+$('input-photo2-gallery').addEventListener('change', (e) => {
+  if (e.target.files?.[0]) addSecondDraftPhoto(e.target.files[0]);
+});
 
-function setPhotoPreviewMode() {
+function setPhotoPreviewMode(side = 1) {
   if (!state.draft) return;
-  const blob = state.draft.originalBlob;
+  const has2 = Boolean(state.draft.photo2Blob);
+  state.draft.activeSide = has2 && side === 2 ? 2 : 1;
+  const blob = state.draft.activeSide === 2 ? state.draft.photo2Blob : state.draft.originalBlob;
   if (state.draft.previewUrl) URL.revokeObjectURL(state.draft.previewUrl);
   state.draft.previewUrl = URL.createObjectURL(blob);
   $('review-photo-img').src = state.draft.previewUrl;
+
+  $('photo-side-switcher').classList.toggle('hidden', !has2);
+  $('add-photo2-row').classList.toggle('hidden', has2);
+  document.querySelectorAll('#photo-side-switcher [data-side]').forEach((b) =>
+    b.classList.toggle('active', Number(b.dataset.side) === state.draft.activeSide)
+  );
 }
+
+$('photo-side-switcher').addEventListener('click', (e) => {
+  const sideBtn = e.target.closest('[data-side]');
+  if (sideBtn) {
+    setPhotoPreviewMode(Number(sideBtn.dataset.side));
+    return;
+  }
+  if (e.target.closest('#btn-remove-photo2') && state.draft) {
+    state.draft.photo2Blob = null;
+    state.draft.raw2ForPolish = null;
+    setPhotoPreviewMode(1);
+    showToast('Убрала 2-е фото');
+  }
+});
 
 async function startPhotoPipeline(file) {
   $('add-step-pick').classList.add('hidden');
@@ -1258,16 +1308,39 @@ async function startPhotoPipeline(file) {
     state.draft = {
       originalBlob: polishedOriginal,
       rawForPolish: compressed.base64,
+      photo2Blob: null,
+      raw2ForPolish: null,
+      activeSide: 1,
       previewUrl: null
     };
 
-    setPhotoPreviewMode();
+    setPhotoPreviewMode(1);
     $('photo-processing-overlay').classList.add('hidden');
     $('btn-save-item').disabled = false;
   } catch (err) {
     $('photo-processing-overlay').classList.add('hidden');
     showToast('Ошибка обработки фото: ' + (err.message || 'попробуй ещё раз'), 3500);
     openAddModal();
+  }
+}
+
+async function addSecondDraftPhoto(file) {
+  if (!state.draft) return;
+  $('photo-processing-overlay').classList.remove('hidden');
+  $('photo-processing-text').textContent = 'Добавляю 2-е фото (спинка)...';
+  $('btn-save-item').disabled = true;
+  try {
+    const compressed = await compressPhoto(file, 960, 0.85);
+    const polished = await softPolishOriginal(compressed.blob);
+    state.draft.photo2Blob = polished;
+    state.draft.raw2ForPolish = compressed.base64;
+    setPhotoPreviewMode(2);
+    showToast('📷 2-е фото добавлено!');
+  } catch (err) {
+    showToast('Не удалось обработать 2-е фото: ' + (err.message || 'ошибка'), 3500);
+  } finally {
+    $('photo-processing-overlay').classList.add('hidden');
+    $('btn-save-item').disabled = false;
   }
 }
 
@@ -1279,6 +1352,7 @@ $('btn-save-item').addEventListener('click', async () => {
 
   try {
     const chosenBlob = state.draft.originalBlob;
+    const secondBlob = state.draft.photo2Blob;
     const itemId = crypto.randomUUID();
     const agentNote = $('rev-agent-note').value.trim();
 
@@ -1299,6 +1373,7 @@ $('btn-save-item').addEventListener('click', async () => {
         fit: '',
         notes: agentNote,
         image_path: itemId,
+        image_path_2: secondBlob ? `${itemId}_back` : null,
         needs_polish: true,
         in_laundry: false,
         favorite: false,
@@ -1307,14 +1382,19 @@ $('btn-save-item').addEventListener('click', async () => {
         max_wears: 2
       };
       state.imageUrls[itemId] = URL.createObjectURL(chosenBlob);
+      if (secondBlob) state.imageUrls[`${itemId}_back`] = URL.createObjectURL(secondBlob);
       state.items.unshift(demoItem);
       renderAll();
       closeModal('add-modal');
-      showToast('🪄 Вещь в очереди на разбор и ретушь (демо)');
+      showToast(secondBlob ? '🪄 2 фото в очереди на разбор и ретушь (демо)' : '🪄 Вещь в очереди на разбор и ретушь (демо)');
       return;
     }
 
     const imagePath = await uploadItemImage(state.user.id, itemId, chosenBlob);
+    let imagePath2 = null;
+    if (secondBlob) {
+      imagePath2 = await uploadItemImage(state.user.id, `${itemId}_back`, secondBlob);
+    }
 
     const created = await createItem({
       id: itemId,
@@ -1332,18 +1412,21 @@ $('btn-save-item').addEventListener('click', async () => {
       fit: '',
       notes: agentNote,
       image_path: imagePath,
+      image_path_2: imagePath2,
       needs_polish: true,
       raw_photo_b64: state.draft.rawForPolish || null,
+      raw_photo_2_b64: state.draft.raw2ForPolish || null,
       wears_since_wash: 0,
       max_wears: 2
     });
 
     // Immediate local object URL so UI updates without extra delay
     state.imageUrls[imagePath] = URL.createObjectURL(chosenBlob);
+    if (imagePath2 && secondBlob) state.imageUrls[imagePath2] = URL.createObjectURL(secondBlob);
     state.items.unshift(created);
     renderAll();
     closeModal('add-modal');
-    showToast('🪄 В очереди на разбор и ретушь! Можно фоткать следующую');
+    showToast(secondBlob ? '🪄 Оба фото (перед + спинка) в очереди!' : '🪄 В очереди на разбор и ретушь! Можно фоткать следующую');
   } catch (err) {
     showToast('Не удалось сохранить: ' + (err.message || 'ошибка'), 4000);
   } finally {
@@ -1368,8 +1451,22 @@ function openItemDetail(itemId) {
     { t: WARMTH_LABELS[it.warmth] || '', cls: '' }
   ].filter((x) => x.t);
 
+  const img1 = getItemImg(it);
+  const img2 = getItemImg2(it);
+  const has2 = Boolean(img2);
+
   $('detail-body').innerHTML = `
-    <img src="${esc(getItemImg(it))}" alt="${esc(it.name)}" class="detail-photo" />
+    <div class="detail-photo-stage">
+      <img src="${esc(img1)}" alt="${esc(it.name)}" class="detail-photo" id="det-main-photo" data-active-side="1" />
+      ${
+        has2
+          ? `<div class="detail-side-bar" id="det-side-bar">
+              <button type="button" class="photo-side-btn active" data-det-side="1">Перед</button>
+              <button type="button" class="photo-side-btn" data-det-side="2">Спинка / деталь</button>
+            </div>`
+          : ''
+      }
+    </div>
     <div class="tag-list" style="margin-bottom:10px">
       ${tags.map((x) => `<span class="soft-tag ${x.cls}">${esc(x.t)}</span>`).join('')}
     </div>
@@ -1401,6 +1498,10 @@ function openItemDetail(itemId) {
         ${it.favorite ? '⭐ В любимых' : '☆ В любимые'}
       </button>
     </div>
+
+    <button type="button" class="btn btn-soft btn-sm full-w" id="det-add-photo2-btn" style="margin-bottom:8px">
+      ${has2 ? '📷 Заменить 2-е фото (спинка)' : '📷 Добавить 2-е фото (спинка / деталь)'}
+    </button>
 
     <button type="button" class="btn btn-soft btn-sm full-w" id="det-polish-btn" style="margin-bottom:8px">
       ${it.needs_polish ? '🪄 Уже в очереди на разбор и ретушь (убрать)' : '🪄 Отправить в очередь на разбор и ретушь'}
@@ -1470,6 +1571,70 @@ function openItemDetail(itemId) {
 
     <button type="button" class="btn btn-danger-soft btn-sm full-w" id="det-delete-btn">Удалить вещь из шкафа</button>
   `;
+
+  // 2-photo switcher (tap photo or toggle buttons)
+  const switchDetailSide = (side) => {
+    if (!has2) return;
+    const photoEl = $('det-main-photo');
+    if (!photoEl) return;
+    photoEl.src = side === 2 ? img2 : img1;
+    photoEl.dataset.activeSide = String(side);
+    document.querySelectorAll('#det-side-bar [data-det-side]').forEach((b) =>
+      b.classList.toggle('active', Number(b.dataset.detSide) === side)
+    );
+  };
+  $('det-main-photo')?.addEventListener('click', () => {
+    if (!has2) return;
+    const cur = Number($('det-main-photo').dataset.activeSide || 1);
+    switchDetailSide(cur === 1 ? 2 : 1);
+  });
+  $('det-side-bar')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-det-side]');
+    if (b) switchDetailSide(Number(b.dataset.detSide));
+  });
+
+  $('det-add-photo2-btn')?.addEventListener('click', () => {
+    const inp = $('input-detail-photo2');
+    inp.value = '';
+    inp.onchange = async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      const btn = $('det-add-photo2-btn');
+      btn.disabled = true;
+      btn.textContent = 'Загружаю 2-е фото...';
+      try {
+        const comp = await compressPhoto(file, 960, 0.85);
+        const polished = await softPolishOriginal(comp.blob);
+        if (state.isDemo) {
+          const k = `${it.id}_back`;
+          state.imageUrls[k] = URL.createObjectURL(polished);
+          it.image_path_2 = k;
+          it.polished_image_data_2 = null;
+          it.needs_polish = true;
+          renderAll();
+          openItemDetail(it.id);
+          showToast('📷 2-е фото добавлено (демо)!');
+          return;
+        }
+        const path2 = await uploadItemImage(state.user.id, `${it.id}_back`, polished);
+        const updated = await updateItem(it.id, {
+          image_path_2: path2,
+          polished_image_data_2: null,
+          raw_photo_2_b64: comp.base64,
+          needs_polish: true
+        });
+        state.imageUrls[path2] = URL.createObjectURL(polished);
+        Object.assign(it, updated);
+        renderAll();
+        openItemDetail(it.id);
+        showToast('📷 2-е фото добавлено и встало в очередь на ретушь!');
+      } catch (err) {
+        showToast('Ошибка загрузки 2-го фото: ' + (err.message || 'ошибка'), 3500);
+        btn.disabled = false;
+      }
+    };
+    inp.click();
+  });
 
   $('det-wear-plus')?.addEventListener('click', async () => {
     const btn = $('det-wear-plus');

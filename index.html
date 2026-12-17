@@ -269,6 +269,9 @@
     <!-- Hidden file inputs for iPhone camera & photo library -->
     <input type="file" id="input-camera" accept="image/*" capture="environment" class="hidden" />
     <input type="file" id="input-gallery" accept="image/*" class="hidden" />
+    <input type="file" id="input-photo2-camera" accept="image/*" capture="environment" class="hidden" />
+    <input type="file" id="input-photo2-gallery" accept="image/*" class="hidden" />
+    <input type="file" id="input-detail-photo2" accept="image/*" class="hidden" />
 
     <!-- MODAL: Add Item / AI Photo Processing -->
     <div id="add-modal" class="sheet-backdrop hidden">
@@ -301,10 +304,20 @@
         <div id="add-step-review" class="add-review-step hidden">
           <div class="photo-preview-stage">
             <img id="review-photo-img" alt="Предпросмотр" class="review-photo-img" />
+            <div id="photo-side-switcher" class="photo-side-bar hidden">
+              <button type="button" class="photo-side-btn active" data-side="1">Перед</button>
+              <button type="button" class="photo-side-btn" data-side="2">Спинка</button>
+              <button type="button" class="photo-side-del" id="btn-remove-photo2" title="Убрать 2-е фото">✕</button>
+            </div>
             <div id="photo-processing-overlay" class="photo-overlay hidden">
               <div class="spinner"></div>
               <span id="photo-processing-text">Готовлю фото...</span>
             </div>
+          </div>
+
+          <div id="add-photo2-row" class="add-photo2-row">
+            <button type="button" id="btn-add-photo2-cam" class="btn btn-soft btn-sm flex-1">📷 2-е фото (спинка)</button>
+            <button type="button" id="btn-add-photo2-gal" class="btn btn-soft btn-sm flex-1">🖼️ 2-е из галереи</button>
           </div>
 
           <label class="field-label" style="margin-bottom:12px">

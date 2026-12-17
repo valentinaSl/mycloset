@@ -1531,3 +1531,88 @@ html, body {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
   white-space: nowrap;
 }
+
+
+/* -------- 2-PHOTO SUPPORT (FRONT + BACK) -------- */
+.add-photo2-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.photo-side-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 253, 250, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(117, 101, 93, 0.14);
+}
+.photo-side-btn {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.photo-side-btn.active {
+  background: var(--rose);
+  color: #FFFFFF;
+}
+.photo-side-del {
+  border: none;
+  background: rgba(196, 86, 86, 0.12);
+  color: #A64444;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.card-multi-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(45, 34, 29, 0.62);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+}
+.detail-photo-stage {
+  position: relative;
+  margin-bottom: 12px;
+}
+.detail-photo-stage .detail-photo {
+  margin-bottom: 0;
+  cursor: pointer;
+}
+.detail-side-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.detail-side-bar .photo-side-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 7px 10px;
+}
+.detail-side-bar .photo-side-btn.active {
+  border-color: var(--rose);
+  background: var(--rose);
+  color: #FFFFFF;
+}

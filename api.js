@@ -124,7 +124,7 @@ export async function resolveImageUrls(paths) {
 // -------- Wardrobe Items --------
 
 const ITEM_COLUMNS =
-  'id, user_id, name, category, subcategory, colors, color_hex, styles, seasons, warmth, occasions, comfort, fit, notes, image_path, original_image_path, polished_image_data, needs_polish, in_laundry, laundry_since, wear_count, wears_since_wash, max_wears, last_worn_at, favorite, created_at, updated_at';
+  'id, user_id, name, category, subcategory, colors, color_hex, styles, seasons, warmth, occasions, comfort, fit, notes, image_path, original_image_path, polished_image_data, image_path_2, polished_image_data_2, needs_polish, in_laundry, laundry_since, wear_count, wears_since_wash, max_wears, last_worn_at, favorite, created_at, updated_at';
 
 export async function fetchItems() {
   const client = await getClient();
@@ -163,7 +163,7 @@ export async function deleteItem(item) {
   const client = await getClient();
   const { error } = await client.from('wardrobe_items').delete().eq('id', item.id);
   if (error) throw error;
-  await deleteStoragePaths([item.image_path, item.original_image_path]);
+  await deleteStoragePaths([item.image_path, item.original_image_path, item.image_path_2]);
 }
 
 export async function clearAllLaundry(userId) {
