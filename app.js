@@ -93,6 +93,7 @@ const state = {
   activeTab: 'today',
   occasion: 'универ',
   moodColor: '',
+  glassesMode: 'auto', // 'auto' (mandatory for uni) | 'on' (always with optical glasses) | 'off' (without optical glasses)
   anchorItemId: null,
   closetCat: 'all',
   closetSub: 'all',
@@ -414,6 +415,19 @@ $('mood-color-chips')?.addEventListener('click', (e) => {
   if (state.outfitHistory.length) generateNextOutfit(true);
 });
 
+$('glasses-mode-switch')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-glasses]');
+  if (!btn) return;
+  state.glassesMode = btn.dataset.glasses || 'auto';
+  document.querySelectorAll('#glasses-mode-switch [data-glasses]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.glasses === state.glassesMode)
+  );
+  if (state.glassesMode === 'on' && !state.items.some((i) => !i.in_laundry && isOpticalGlasses(i))) {
+    showToast('Добавь фото очков для зрения в шкаф — буду сразу ставить их в образ 👓', 3000);
+  }
+  if (state.outfitHistory.length) generateNextOutfit(true);
+});
+
 function renderTodayMeta() {
   const slot = $('anchor-preview-slot');
   const lbl = $('anchor-label');
@@ -589,12 +603,116 @@ function isColdOnlyAccessory(it) {
   const s = `${it?.subcategory || ''} ${it?.name || ''}`.toLowerCase();
   return /шарф|шапк|бини|перчат|варежк/.test(s);
 }
+function isOpticalGlasses(it) {
+  if (!it || it.category !== 'accessory') return false;
+  const s = `${it?.subcategory || ''} ${it?.name || ''} ${it?.notes || ''}`.toLowerCase();
+  if (/солнц|солнеч|тёмн[а-яё]*\s+очк|темн[а-яё]*\s+очк/.test(s)) return false;
+  return /очки?\s+для\s+зрен|для\s+зрен|оптическ|диоптр|прозрачн[а-яё]*\s+очк|очки\s+в\s+универ|зрение/.test(s);
+}
+function isSunGlasses(it) {
+  if (!it || it.category !== 'accessory') return false;
+  const s = `${it?.subcategory || ''} ${it?.name || ''} ${it?.notes || ''}`.toLowerCase();
+  return /очк/.test(s) && !isOpticalGlasses(it);
+}
 function isSunAccessory(it) {
   const s = `${it?.subcategory || ''} ${it?.name || ''}`.toLowerCase();
-  return /очк|кепк|бейсболк|панам/.test(s);
+  return isSunGlasses(it) || /кепк|бейсболк|панам/.test(s);
+}
+function isPerfume(it) {
+  const s = `${it?.subcategory || ''} ${it?.name || ''} ${it?.notes || ''}`.toLowerCase();
+  return it?.category === 'accessory' && /парфюм|духи|духов|аромат|мист|туалетн[а-яё]*\s+вод/.test(s);
+}
+const PERFUME_FAMILIES = [
+  { key: 'sweet', label: 'сладкий', re: /(?:^|[^а-яa-z])сладк|ванил|карамел|гурман|шоколад|пралин|мёд|мед(?:ов)?|кокос|зефир|сахар|тонка|десерт|тёпл|тепл|приторн/ },
+  { key: 'fresh', label: 'свежий', re: /несладк|не\s+сладк|свеж|цитрус|лимон|бергамот|мандарин|апельсин|грейпфрут|зелён|зелен|чай|акват|морск|озон|дожд|трав|мят|прохлад/ },
+  { key: 'floral', label: 'цветочный', re: /цветоч|роз[аыуе]|пион|жасмин|сирен|лаванд|орхиде|флёрдоранж|флердоранж|магнол|лилия|гарден|нежн|романтич/ },
+  { key: 'fruity', label: 'фруктовый', re: /фрукт|ягод|вишн|персик|груш|яблок|малин|смородин|инжир|манго|слив|гранат|клубник|ежевик|абрикос/ },
+  { key: 'woody', label: 'древесный', re: /древес|дерев|сандал|кедр|ветивер|уд(?:ов)?|мох|мхов|кожан|кожа|замш|табак|дым|пачул|хво[йя]|унисекс|строг|дерзк/ },
+  { key: 'spicy', label: 'пряный', re: /прян|восточ|амбр|кориц|кардамон|перец|перц|шафран|ладан|смол|тяжёл|тяжел|шлейф|секси|вечер|насыщен|глубок/ },
+  { key: 'powdery', label: 'пудровый', re: /пудр|мускус|чист[а-яё]*\s+кож|кремов|хлопк|мыльн|кашемир|уютн|мягк|ирис|телесн|после\s+душ|чист[а-яё]*\s+аромат/ },
+  { key: 'morphing', label: 'меняющийся', re: /меня[а-яё]*\s+запах|меняет|меняющ|раскрыва|переход|трансформ|хамелеон|сначала\b.*\bпотом/ }
+];
+function getPerfumeProfile(it) {
+  const hay = itemHaystack(it);
+  const explicitNonSweet = /несладк|не\s+сладк/.test(hay);
+  const fams = new Set();
+  for (const f of PERFUME_FAMILIES) {
+    if (f.key === 'sweet' && explicitNonSweet) continue;
+    if (f.re.test(hay)) fams.add(f.key);
+  }
+  if (explicitNonSweet) fams.add('fresh');
+  return fams;
 }
 function isStyleDetailAccessory(it) {
-  return it?.category === 'accessory' && !isColdOnlyAccessory(it);
+  return it?.category === 'accessory' && !isColdOnlyAccessory(it) && !isPerfume(it) && !isOpticalGlasses(it);
+}
+function getAccessorySubSlot(it) {
+  if (!it || it.category !== 'accessory') return 'other';
+  if (isPerfume(it)) return 'perfume';
+  if (isOpticalGlasses(it)) return 'optical_glasses';
+  if (isColdOnlyAccessory(it)) return 'cold';
+  const s = `${it?.subcategory || ''} ${it?.name || ''} ${it?.notes || ''}`.toLowerCase();
+  if (/резинк|крабик|заколк|ободок|бант|лент|шпильк/.test(s)) return 'hair';
+  if (/серьг|сереж|серёж|гвоздик|хуп|кафф/.test(s)) return 'earrings';
+  if (/цепочк|колье|подвеск|чокер|кулон|ожерел/.test(s)) return 'neck';
+  if (/браслет|часы|часик/.test(s)) return 'wrist';
+  if (/кольц|колечк/.test(s)) return 'rings';
+  if (/ремен|ремн|пояс/.test(s)) return 'belt';
+  if (/очк/.test(s)) return 'sunglasses';
+  if (/кепк|бейсболк|панам|берет/.test(s)) return 'headwear';
+  if (/носк|гольф|колгот/.test(s)) return 'socks';
+  if (/блеск|помад|бальзам|тинт/.test(s)) return 'beauty';
+  return 'other';
+}
+function getOutfitVibeProfile(pieces, occasion) {
+  const hay = pieces.map((p) => itemHaystack(p)).join(' ');
+  const styles = new Set(pieces.flatMap((p) => (p.styles || []).map((x) => String(x).toLowerCase())));
+  const hasDress = pieces.some((p) => p.category === 'dress');
+  const hasHeels = pieces.some((p) => p.category === 'shoes' && isHeels(p));
+  const hasBlazer = pieces.some(isBlazer);
+  const hasSport =
+    occasion === 'спорт' ||
+    pieces.some((p) => isLeggings(p) || /спорт/.test((p.subcategory || '').toLowerCase()));
+  const hasEdgy = /кожанк|кожан|бомбер|ботильон|цеп|гранж|рок|y2k/.test(hay);
+  const hasRomantic =
+    hasDress ||
+    hasHeels ||
+    occasion === 'свидание' ||
+    occasion === 'выход' ||
+    styles.has('романтичный') ||
+    styles.has('нарядный') ||
+    /сатин|кружев|шифон|шелк|шёлк|корсет/.test(hay);
+  const hasBusiness = occasion === 'деловая' || hasBlazer || /рубашк|костюмн|палаццо/.test(hay);
+  const hasCozy = /свитер|кардиган|шарф|полупальт|зипк|свитшот|джинс/.test(hay);
+  const metal = /золот/.test(hay) ? 'gold' : /серебр/.test(hay) ? 'silver' : null;
+  const accentColors = new Set(
+    pieces
+      .filter((p) => p.category !== 'accessory')
+      .flatMap((p) => p.colors || [])
+      .map((x) => String(x).toLowerCase().trim())
+      .filter((col) => col && !NEUTRAL_COLOR_HINTS.some((n) => col.includes(n)))
+  );
+  return { hay, styles, hasDress, hasHeels, hasBlazer, hasSport, hasEdgy, hasRomantic, hasBusiness, hasCozy, metal, accentColors };
+}
+function accessoryFitsOutfitContext(acc, pieces, occasion, slice) {
+  if (!acc || acc.category !== 'accessory' || isPerfume(acc) || isOpticalGlasses(acc)) return true;
+  const hay = itemHaystack(acc);
+  const slot = getAccessorySubSlot(acc);
+  const v = getOutfitVibeProfile(pieces, occasion);
+
+  // Never sunglasses at night or in rain (optical glasses are exempt above!)
+  if (slot === 'sunglasses' && ((slice?.rainProb ?? 0) >= 35 || state.selectedSlot === 'evening')) return false;
+  // Never belt on sport leggings / sport occasion / dresses without waist loops
+  if (slot === 'belt' && (v.hasSport || v.hasDress || pieces.some(isLeggings))) return false;
+  // Never baseball cap / sporty socks on date, going out, business, dress, or heels
+  if ((slot === 'headwear' && /кепк|бейсболк|панам/.test(hay)) || (slot === 'socks' && /спорт|полос/.test(hay))) {
+    if (v.hasDress || v.hasHeels || occasion === 'свидание' || occasion === 'выход' || occasion === 'деловая') return false;
+  }
+  // Never formal/glam evening jewelry or velvet bows on sport
+  if (v.hasSport && /вечерн|нарядн|жемчуг|страз|бант|бархат|висяч|колье|чокер|каблук/.test(hay)) return false;
+  // Never overly sporty hair ties / gym gear on date, going out, business, or dress
+  if ((v.hasDress || v.hasHeels || occasion === 'свидание' || occasion === 'выход' || occasion === 'деловая') && /спорт|трениров|зал|резин[а-яё]*\s+спорт/.test(hay)) return false;
+  return true;
 }
 function isWaterResistantBag(it) {
   const s = `${it?.name || ''} ${it?.subcategory || ''} ${it?.notes || ''}`.toLowerCase();
@@ -620,8 +738,19 @@ function isLayerConflict(existingPieces, candidate) {
   if (!candidate) return true;
   for (const ex of existingPieces) {
     if (!ex || ex.id === candidate.id) continue;
-    // Never two items of same primary slot
-    if (ex.category === candidate.category && candidate.category !== 'outerwear') return true;
+    // Never two items of same primary slot (outerwear allows mid + coat; accessories allow scarf + perfume + optical glasses + distinct detail sub-slots!)
+    if (ex.category === candidate.category && candidate.category !== 'outerwear') {
+      if (candidate.category === 'accessory') {
+        if (isPerfume(ex) && isPerfume(candidate)) return true;
+        if (isOpticalGlasses(ex) && isOpticalGlasses(candidate)) return true;
+        if (isColdOnlyAccessory(ex) && isColdOnlyAccessory(candidate)) return true;
+        if (isStyleDetailAccessory(ex) && isStyleDetailAccessory(candidate)) {
+          return getAccessorySubSlot(ex) === getAccessorySubSlot(candidate);
+        }
+        continue;
+      }
+      return true;
+    }
     // Never dress + top/bottom
     if ((ex.category === 'dress' && (candidate.category === 'top' || candidate.category === 'bottom')) ||
         (candidate.category === 'dress' && (ex.category === 'top' || ex.category === 'bottom'))) {
@@ -659,6 +788,8 @@ function parseMoodConstraints(rawText) {
     forbidSneakers: false,
     forbidRainBoots: false,
     forbidAccessory: false,
+    forbidPerfume: false,
+    forbidGlasses: false,
     forbidOversize: false,
     forbidColors: new Set(),
 
@@ -679,6 +810,12 @@ function parseMoodConstraints(rawText) {
     requireSmallBag: false,
     requireScarf: false,
     requireBag: false,
+    requireGlasses: false,
+    wantSweetPerfume: false,
+    wantFreshPerfume: false,
+    wantPerfumeFamilies: new Set(),
+    forbidPerfumeFamilies: new Set(),
+    rawWishWords: [],
     wantColors: new Set(),
     wantStyles: new Set(),
     wantWarmer: false,
@@ -690,7 +827,7 @@ function parseMoodConstraints(rawText) {
 
   // Step 1: Extract ALL negated clauses FIRST and strip them so negated nouns never trigger positive matches!
   let posText = raw;
-  const negPattern = /(?:^|[\s,;.!?])(?:без|не\s+хочу|не\s+надо|не\s+нужн[аоы]?|не\s+надева\w*|убери|убрать|кроме|никак(?:их|ого|ой|ую)?|только\s+не)\s+([^,.;!?]+)/g;
+  const negPattern = /(?:^|[\s,;.!?])(?:без|не\s+хочу|не\s+надо|не\s+нужн[аоы]?|не\s+надева[а-яё]*|убери|убрать|кроме|никак(?:их|ого|ой|ую)?|только\s+не)\s+([^,.;!?]+)/g;
   const negChunks = [];
   posText = posText.replace(negPattern, (match, clause) => {
     negChunks.push(clause.trim());
@@ -722,7 +859,33 @@ function parseMoodConstraints(rawText) {
     if (/верхн|слоя|слоев|накидк/.test(negAll)) { c.forbidOuter = true; c.badges.push('без верхнего слоя'); }
     if (/кроссов|кед/.test(negAll)) { c.forbidSneakers = true; c.badges.push('без кроссовок'); }
     if (/сапог|резинов/.test(negAll)) { c.forbidRainBoots = true; c.badges.push('без сапог'); }
-    if (/шарф|аксессуар/.test(negAll)) { c.forbidAccessory = true; c.badges.push('без шарфа'); }
+    if (/шарф|аксессуар/.test(negAll)) { c.forbidAccessory = true; c.badges.push('без аксессуаров'); }
+    if (/очк/.test(negAll) && !/солнц|солнеч/.test(negAll)) { c.forbidGlasses = true; c.badges.push('без очков'); }
+    if (/дух|парфюм|аромат|запах/.test(negAll)) {
+      let matchedSpecific = false;
+      for (const f of PERFUME_FAMILIES) {
+        if (f.re.test(negAll)) {
+          c.forbidPerfumeFamilies.add(f.key);
+          c.badges.push(`без ${f.label}`);
+          matchedSpecific = true;
+        }
+      }
+      if (c.forbidPerfumeFamilies.has('sweet')) c.wantFreshPerfume = true;
+      if (!matchedSpecific) {
+        c.forbidPerfume = true;
+        c.badges.push('без духов');
+      }
+    } else {
+      for (const f of PERFUME_FAMILIES) {
+        if (f.key === 'sweet' && /приторн|сладк/.test(negAll)) {
+          c.forbidPerfumeFamilies.add('sweet');
+          c.badges.push('не сладкий');
+        } else if (f.key === 'spicy' && /тяжёл|тяжел|душн|резк/.test(negAll)) {
+          c.forbidPerfumeFamilies.add('spicy');
+          c.badges.push('без тяжёлых духов');
+        }
+      }
+    }
     if (/оверсайз/.test(negAll)) { c.forbidOversize = true; c.badges.push('без оверсайза'); }
     for (const col of COLOR_DICTIONARY) {
       if (col.stems.some((st) => negAll.includes(st.replace(/ё/g, 'е')))) {
@@ -733,7 +896,7 @@ function parseMoodConstraints(rawText) {
   }
 
   // Implicit flat-shoe comfort phrases
-  if (/много\s+ходит|удобн\w*\s+обув|на\s+плоск|плоск\w*\s+ход|без\s+усталост/.test(raw)) {
+  if (/много\s+ходит|удобн[а-яё]*\s+обув|на\s+плоск|плоск[а-яё]*\s+ход|без\s+усталост/.test(raw)) {
     if (!c.forbidHeels) c.badges.push('удобная обувь');
     c.forbidHeels = true;
   }
@@ -753,13 +916,14 @@ function parseMoodConstraints(rawText) {
   if (/зипк|худи/.test(posText) && !c.forbidZip) { c.requireZip = true; c.badges.push('зипка'); }
   if (/свитер|свитшот/.test(posText) && !c.forbidSweater) { c.requireSweater = true; c.badges.push('свитер/свитшот'); }
   if (/шарф/.test(posText) && !c.forbidAccessory) { c.requireScarf = true; c.badges.push('шарф'); }
+  if (/(?:с\s+очками|в\s+очках|очки\s+для\s+зрен|очки\b)/.test(posText) && !/солнц|солнеч/.test(posText) && !c.forbidGlasses) { c.requireGlasses = true; c.badges.push('с очками'); }
 
   if (!c.forbidBag) {
-    if (/айпад|ipad|больш\w*\s+сумк|вместительн|шоппер|рюкзак|тоут|с\s+ноут/.test(posText)) {
+    if (/айпад|ipad|больш[а-яё]*\s+сумк|вместительн|шоппер|рюкзак|тоут|с\s+ноут/.test(posText)) {
       c.requireBigBag = true;
       c.requireBag = true;
       c.badges.push('вместительная сумка');
-    } else if (/маленьк\w*\s+сум|мини-сум|сумочк|багет|клатч/.test(posText)) {
+    } else if (/маленьк[а-яё]*\s+сум|мини-сум|сумочк|багет|клатч/.test(posText)) {
       c.requireSmallBag = true;
       c.requireBag = true;
       c.badges.push('мини-сумка');
@@ -776,6 +940,30 @@ function parseMoodConstraints(rawText) {
     }
   }
 
+  if (/сладк[а-яё]*\s*(?:запах|аромат|дух|парфюм)|(?:запах|аромат|дух|парфюм)[а-яё]*\s+сладк|сладеньк/.test(posText)) {
+    c.wantSweetPerfume = true;
+    c.wantPerfumeFamilies.add('sweet');
+    c.badges.push('сладкий аромат');
+  }
+  if (/несладк|свеж[а-яё]*\s*(?:запах|аромат|дух|парфюм)|(?:запах|аромат|дух|парфюм)[а-яё]*\s+свеж|цитрус|чист[а-яё]*\s*аромат/.test(posText)) {
+    c.wantFreshPerfume = true;
+    c.wantPerfumeFamilies.add('fresh');
+    c.badges.push('свежий аромат');
+  }
+  for (const f of PERFUME_FAMILIES) {
+    if (f.key === 'sweet' || f.key === 'fresh') continue;
+    if (f.re.test(posText) && !c.forbidPerfumeFamilies.has(f.key)) {
+      c.wantPerfumeFamilies.add(f.key);
+      if (/дух|парфюм|аромат|запах|цветоч|фрукт|древес|прян|пудр|вишн|ванил|мускус|уд|кожа|табак|инжир|меняет|раскрыва/.test(posText)) {
+        c.badges.push(`аромат: ${f.label}`);
+      }
+    }
+  }
+  // Keep arbitrary user wish words (>=4 letters) so custom perfume notes like "инжир", "дождь", "море" match directly!
+  c.rawWishWords = posText
+    .split(/[^а-яa-z0-9-]+/i)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 4 && !/^(хочу|надо|очень|сегодня|завтра|вечером|утром|днем|образ|вещи|можно|какой|чтобы|типа|просто|аромат|духи|духов|парфюм|запах)$/.test(w));
   if (/оверсайз|свободн/.test(posText) && !c.forbidOversize) c.wantStyles.add('оверсайз');
   if (/уютн|мягк/.test(posText)) c.wantStyles.add('уютный');
   if (/нарядн|вечерн|элегант|красив|строг/.test(posText)) c.wantStyles.add('нарядный');
@@ -810,7 +998,9 @@ function passesHardConstraints(item, c, weatherSlice, occasion) {
   if (c.forbidOuter && item.category === 'outerwear') return false;
   if (c.forbidSneakers && item.category === 'shoes' && isSneakerOrKeds(item)) return false;
   if (c.forbidRainBoots && item.category === 'shoes' && isRainBoots(item)) return false;
-  if (c.forbidAccessory && item.category === 'accessory') return false;
+  if (c.forbidAccessory && item.category === 'accessory' && !isPerfume(item) && !isOpticalGlasses(item)) return false;
+  if (c.forbidPerfume && isPerfume(item)) return false;
+  if ((c.forbidGlasses || state.glassesMode === 'off') && isOpticalGlasses(item) && !c.requireGlasses) return false;
   if (c.forbidOversize && (item.fit === 'оверсайз' || (item.styles || []).includes('оверсайз'))) return false;
 
   if (c.forbidColors.size) {
@@ -867,7 +1057,7 @@ function passesHardConstraints(item, c, weatherSlice, occasion) {
     if (isTrueCoatOrJacket(item) && !c.requireJacket) return false;
     if (isHeavyTop(item) && !c.requireSweater) return false;
     if (isRainBoots(item) && !c.requireRainBoots) return false;
-    if ((item.warmth || 2) >= 4 && item.category !== 'bag' && item.category !== 'shoes') return false;
+    if ((item.warmth || 2) >= 4 && item.category !== 'bag' && item.category !== 'shoes' && !isPerfume(item)) return false;
   }
 
   // Rain boots only make sense when rain >= 35% (unless user explicitly asked)
@@ -1024,6 +1214,128 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recen
     }
   }
 
+  // Vibe-first accessory matching (aesthetic, metal hardware, accent color echo, occasion — never random!)
+  if (item.category === 'accessory' && !isPerfume(item) && !isColdOnlyAccessory(item) && !isOpticalGlasses(item)) {
+    const v = getOutfitVibeProfile(baseItems, occasion);
+    const slot = getAccessorySubSlot(item);
+    const accStyles = (item.styles || []).map((x) => String(x).toLowerCase());
+    const accCols = (item.colors || []).map((x) => String(x).toLowerCase().trim());
+
+    // 1. Hard aesthetic mismatch penalty (acts as safety net even in swap fallback)
+    if (!accessoryFitsOutfitContext(item, baseItems, occasion, slice)) s -= 28;
+
+    // 2. Style tag overlap with outfit pieces (cohesive vibe!)
+    let sharedStyles = 0;
+    for (const st of accStyles) {
+      if (v.styles.has(st)) sharedStyles++;
+    }
+    s += Math.min(sharedStyles, 3) * 5;
+
+    // 3. Pinterest "color echo": repeating an accent color from the outfit looks ultra-intentional!
+    if (accCols.some((ac) => v.accentColors.has(ac))) {
+      s += 10;
+    }
+
+    // 4. Metal hardware harmony (gold <-> gold, silver <-> silver)
+    const accGold = /золот/.test(hay);
+    const accSilver = /серебр/.test(hay);
+    if (v.metal === 'gold') {
+      if (accGold) s += 7;
+      if (accSilver && !accGold) s -= 6;
+    } else if (v.metal === 'silver') {
+      if (accSilver) s += 7;
+      if (accGold && !accSilver) s -= 6;
+    }
+
+    // 5. Aesthetic family harmony
+    const isGlamRom = /нарядн|романтич|вечерн|жемчуг|бант|бархат|сатин|шелк|шёлк|страз|сердц|цветоч|нежн/.test(hay) || accStyles.includes('романтичный') || accStyles.includes('нарядный');
+    const isMinimalBiz = /минимал|гладк|классич|строг|кожан|черепах|лаконич|тонк|аккурат/.test(hay) || accStyles.includes('минимализм');
+    const isEdgyAcc = /цеп|массивн|гранж|рок|череп|чёрн|черн|серебр|кожа|y2k|дерзк|шипы/.test(hay);
+    const isSportCasualAcc = /спорт|кепк|бейсболк|носк|хлопк|трикотаж|полос|кэжуал|уютн/.test(hay) || accStyles.includes('спорт');
+
+    if (v.hasSport) {
+      if (isSportCasualAcc) s += 11;
+      if (isGlamRom || slot === 'belt') s -= 18;
+    } else if (v.hasRomantic || occasion === 'свидание' || occasion === 'выход') {
+      if (isGlamRom || isMinimalBiz) s += 9;
+      if (isSportCasualAcc && !isGlamRom) s -= 16;
+    } else if (v.hasBusiness) {
+      if (isMinimalBiz) s += 10;
+      if (isSportCasualAcc && !isMinimalBiz) s -= 14;
+    } else if (v.hasEdgy) {
+      if (isEdgyAcc || isMinimalBiz) s += 9;
+      if (/бант|розов|мил|детск/.test(hay)) s -= 10;
+    } else if (v.hasCozy) {
+      if (isMinimalBiz || isSportCasualAcc || /черепах|бархат|трикотаж|уютн|шёлко|шелк/.test(hay)) s += 6;
+    }
+
+    // 6. Direct custom note/wish word match for accessories too (e.g. "с крабиком", "с бантиком", "с серьгами", "с очками")
+    const noteText = `${item.name || ''} ${item.subcategory || ''} ${item.notes || ''}`.toLowerCase().replace(/ё/g, 'е');
+    for (const w of c.rawWishWords || []) {
+      const stem = w.length >= 6 ? w.slice(0, -2) : w.length >= 5 ? w.slice(0, -1) : w;
+      if (stem.length >= 4 && noteText.includes(stem)) {
+        s += 24;
+      }
+    }
+  }
+
+  // Rich perfume vibe + outfit + occasion + weather + custom-note matching (all 8 scent families + morphing + free notes!)
+  if (isPerfume(item)) {
+    const fams = getPerfumeProfile(item);
+    const hasFam = (k) => fams.has(k);
+
+    // 1. Explicit user scent wishes & forbids
+    for (const wf of c.wantPerfumeFamilies || []) {
+      s += hasFam(wf) ? 24 : -6;
+    }
+    for (const ff of c.forbidPerfumeFamilies || []) {
+      if (hasFam(ff)) s -= 26;
+    }
+    if (c.wantSweetPerfume && !c.wantPerfumeFamilies?.has('sweet')) s += hasFam('sweet') ? 24 : -6;
+    if (c.wantFreshPerfume && !c.wantPerfumeFamilies?.has('fresh')) s += hasFam('fresh') ? 24 : -6;
+
+    // 2. Direct match on ANY custom word she wrote in perfume notes (e.g. "инжир", "дождь", "море", "роза", "груша")
+    const noteText = `${item.name || ''} ${item.notes || ''}`.toLowerCase().replace(/ё/g, 'е');
+    for (const w of c.rawWishWords || []) {
+      const stem = w.length >= 6 ? w.slice(0, -2) : w.length >= 5 ? w.slice(0, -1) : w;
+      if (stem.length >= 4 && noteText.includes(stem)) {
+        s += 26;
+      }
+    }
+
+    // 3. Weather + rain harmony
+    if (effTemp <= 16) {
+      if (hasFam('sweet') || hasFam('spicy') || hasFam('woody') || hasFam('powdery')) s += 7;
+    } else if (effTemp >= 24) {
+      if (hasFam('fresh') || hasFam('fruity') || hasFam('floral')) s += 8;
+      if ((hasFam('spicy') || hasFam('sweet')) && !c.wantPerfumeFamilies?.has('sweet') && !c.wantPerfumeFamilies?.has('spicy')) s -= 9;
+    }
+    if (isRainy && (hasFam('woody') || hasFam('powdery') || hasFam('spicy') || hasFam('sweet'))) s += 4;
+    if (hasFam('morphing') && (state.selectedSlot === 'all' || (slice.dayTemp - slice.eveningTemp >= 5))) s += 6;
+
+    // 4. Occasion harmony
+    if (occasion === 'свидание' || occasion === 'выход') {
+      if (hasFam('sweet') || hasFam('spicy') || hasFam('floral') || hasFam('fruity')) s += 7;
+    } else if (occasion === 'деловая') {
+      if (hasFam('woody') || hasFam('powdery') || hasFam('fresh')) s += 7;
+      if (hasFam('sweet') && !c.wantPerfumeFamilies?.has('sweet')) s -= 5;
+    } else if (occasion === 'кафе') {
+      if (hasFam('floral') || hasFam('powdery') || hasFam('fruity') || hasFam('sweet') || hasFam('morphing')) s += 5;
+    } else if (occasion === 'спорт') {
+      if (hasFam('fresh') || hasFam('powdery')) s += 10;
+      if ((hasFam('sweet') || hasFam('spicy')) && !c.wantPerfumeFamilies?.has('sweet')) s -= 12;
+    } else if (occasion === 'универ' || occasion === 'дела') {
+      if (hasFam('fresh') || hasFam('powdery') || hasFam('floral') || hasFam('fruity') || hasFam('morphing')) s += 6;
+      if (hasFam('spicy') && !c.wantPerfumeFamilies?.has('spicy')) s -= 6;
+    }
+
+    // 5. Match the actual outfit's aesthetic (leather/black/blazer vs romantic dress vs cozy knit vs sport)
+    const outfitHay = baseItems.map((b) => itemHaystack(b)).join(' ');
+    if (/кожанк|бомбер|пиджак/.test(outfitHay) && (hasFam('woody') || hasFam('spicy') || hasFam('powdery'))) s += 5;
+    if (baseItems.some((b) => b.category === 'dress' || (b.styles || []).includes('романтичный')) && (hasFam('floral') || hasFam('fruity') || hasFam('sweet'))) s += 5;
+    if (/свитер|кардиган|шарф|полупальт/.test(outfitHay) && (hasFam('powdery') || hasFam('sweet') || hasFam('woody') || hasFam('spicy'))) s += 4;
+  }
+
   // Positive user wishes boost
   if (c.requireJeans && isJeans(item)) s += 20;
   if (c.requireShorts && isShorts(item)) s += 20;
@@ -1068,6 +1380,7 @@ function summarizeOutfit(pieces, slice, c, occasion, needOuter) {
   const hasOuter = Boolean(byCat('outerwear'));
   const hasRainBoots = pieces.some(isRainBoots);
   const hasCoat = pieces.some(isTrueCoatOrJacket);
+  const hasGlasses = pieces.some(isOpticalGlasses);
   const bag = byCat('bag');
 
   const occTitles = {
@@ -1088,6 +1401,7 @@ function summarizeOutfit(pieces, slice, c, occasion, needOuter) {
   else if (hasCoat) tags.push('с курткой');
   else if (hasOuter) tags.push('со слоем');
   if (bag && occasion === 'универ') tags.push('влезет iPad');
+  if (hasGlasses) tags.push('👓 с очками');
   if (allColors[0]) tags.push(allColors[0]);
 
   const weatherNotes = [slice.shortText];
@@ -1095,9 +1409,11 @@ function summarizeOutfit(pieces, slice, c, occasion, needOuter) {
   else if (slice.rainProb >= 45 && hasCoat) weatherNotes.push('верхняя одежда защитит от дождя и ветра');
   else if (needOuter && hasOuter) weatherNotes.push('добавлен тёплый слой');
 
+  const perf = pieces.find(isPerfume);
   const whyParts = [];
   if (allColors.length) whyParts.push(`Палитра: ${allColors.join(' + ')}.`);
   if (bag && occasion === 'универ') whyParts.push(`В «${bag.name}» спокойно поместятся iPad и вода.`);
+  if (perf) whyParts.push(`Аромат под вайб: «${perf.name}».`);
   if (!bag && c.forbidBag) whyParts.push('Сумку убрала по твоему пожеланию.');
   if (c.forbidHeels) whyParts.push('Обувь строго без каблука.');
 
@@ -1320,7 +1636,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set(), recentIds = new 
       if (bg) pieces.push(bg);
     }
 
-    // Optional accessories: cold scarf/hat when <= 15°C + up to 1-2 style details
+    // Optional accessories: cold scarf/hat when <= 15°C + 1 style detail + 1 vibe-matched perfume!
     if (!c.forbidAccessory) {
       const wantColdAcc = c.requireScarf || (effTemp <= 15 && Math.random() < 0.7);
       if (wantColdAcc && !pieces.some((p) => p.category === 'accessory' && isColdOnlyAccessory(p))) {
@@ -1330,14 +1646,47 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set(), recentIds = new 
       const styleDetails = allowed.filter(
         (i) =>
           isStyleDetailAccessory(i) &&
-          (!isSunAccessory(i) || rainProb < 35) &&
+          accessoryFitsOutfitContext(i, pieces, occasion, slice) &&
           !pieces.some((p) => p.id === i.id)
       );
       if (styleDetails.length) {
         const rankedDet = styleDetails
-          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 4.5, recentIds, softCol) }))
+          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 3.2, recentIds, softCol) }))
           .sort((a, b) => b.sc - a.sc);
-        if (rankedDet[0]) pieces.push(rankedDet[0].it);
+        // Strict vibe quality threshold: ONLY add an accessory if it genuinely fits the look (never random!)
+        if (rankedDet[0] && rankedDet[0].sc >= 16) {
+          pieces.push(rankedDet[0].it);
+          // Optionally add a 2nd complementary detail from a DIFFERENT sub-slot (e.g. hair clip + earrings) if it ALSO scores high!
+          const firstSlot = getAccessorySubSlot(rankedDet[0].it);
+          const secondBest = rankedDet
+            .slice(1)
+            .find((x) => getAccessorySubSlot(x.it) !== firstSlot && x.sc >= 22);
+          if (secondBest) pieces.push(secondBest.it);
+        }
+      }
+    }
+    // Optical glasses: ALWAYS mandatory for uni (when glassesMode === 'auto'), or controlled by user's toggle ('on' / 'off')!
+    const wantOpticalGlasses =
+      c.requireGlasses ||
+      state.glassesMode === 'on' ||
+      (state.glassesMode === 'auto' && occasion === 'универ' && !c.forbidGlasses);
+    if (wantOpticalGlasses && !c.forbidGlasses && !pieces.some(isOpticalGlasses)) {
+      const optPool = cleanItems.filter((i) => isOpticalGlasses(i) && !pieces.some((p) => p.id === i.id));
+      if (optPool.length) {
+        const rankedOpt = optPool
+          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 1.5, recentIds, true) }))
+          .sort((a, b) => b.sc - a.sc);
+        if (rankedOpt[0]) pieces.push(rankedOpt[0].it);
+      }
+    }
+    // Pick 1 perfume matched to outfit vibe, occasion & weather (if user has perfumes in closet!)
+    if (!c.forbidPerfume && !pieces.some(isPerfume)) {
+      const perfumes = allowed.filter((i) => isPerfume(i) && !pieces.some((p) => p.id === i.id));
+      if (perfumes.length) {
+        const rankedPerf = perfumes
+          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 4.2, recentIds, true) }))
+          .sort((a, b) => b.sc - a.sc);
+        if (rankedPerf[0]) pieces.push(rankedPerf[0].it);
       }
     }
 
@@ -1456,14 +1805,35 @@ function swapSingleItemInOutfit(itemId) {
     }
   }
 
+  // Keep accessory sub-roles distinct when swapping (perfume <-> perfume, optical glasses <-> optical glasses, scarf <-> scarf, hair/jewelry <-> same style vibe)
+  if (target.category === 'accessory') {
+    if (isPerfume(target)) {
+      candidates = candidates.filter(isPerfume);
+    } else if (isOpticalGlasses(target)) {
+      candidates = candidates.filter(isOpticalGlasses);
+    } else if (isColdOnlyAccessory(target)) {
+      const colds = candidates.filter(isColdOnlyAccessory);
+      if (colds.length) candidates = colds;
+    } else {
+      candidates = candidates.filter((cand) => isStyleDetailAccessory(cand) && accessoryFitsOutfitContext(cand, others, occasion, slice));
+    }
+  }
+
   // Gentle fallback if weather cutoff left 0 options (still strictly obeys user's explicit forbids & layer conflict!)
   if (!candidates.length) {
     candidates = cleanItems.filter((cand) => {
       if (cand.id === itemId || cand.category !== target.category) return false;
       if (isLayerConflict(others, cand)) return false;
+      if (target.category === 'accessory') {
+        if (isPerfume(target) && !isPerfume(cand)) return false;
+        if (!isPerfume(target) && isPerfume(cand)) return false;
+        if (isOpticalGlasses(target) && !isOpticalGlasses(cand)) return false;
+        if (!isOpticalGlasses(target) && isOpticalGlasses(cand)) return false;
+      }
       if (c.forbidHeels && cand.category === 'shoes' && isHeels(cand)) return false;
       if (c.forbidBag && cand.category === 'bag') return false;
       if (c.forbidShorts && isShorts(cand)) return false;
+      if (c.forbidPerfume && isPerfume(cand)) return false;
       return true;
     });
   }
@@ -1478,6 +1848,14 @@ function swapSingleItemInOutfit(itemId) {
       ? isTrueCoatOrJacket(target)
         ? 'outerwear_coat'
         : 'outerwear_mid'
+      : target.category === 'accessory'
+      ? isPerfume(target)
+        ? 'accessory_perfume'
+        : isOpticalGlasses(target)
+        ? 'accessory_glasses'
+        : isColdOnlyAccessory(target)
+        ? 'accessory_cold'
+        : `accessory_${getAccessorySubSlot(target)}`
       : `${target.category}`;
   if (!state.swapTried[roleKey]) state.swapTried[roleKey] = new Set([itemId]);
   state.swapTried[roleKey].add(itemId);
@@ -1606,7 +1984,7 @@ function renderOutfits() {
             return `
               <div class="collage-item" data-open-item="${esc(p.id)}">
                 <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" loading="lazy" />
-                <span class="collage-role-pill">${esc(CAT_LABELS[p.category] || 'Вещь')}</span>
+                <span class="collage-role-pill">${esc(isPerfume(p) ? 'Парфюм' : isOpticalGlasses(p) ? 'Очки' : CAT_LABELS[p.category] || 'Вещь')}</span>
                 <div class="collage-item-actions">
                   <button type="button" class="collage-mini-btn swap" data-swap-item="${esc(p.id)}" title="Поменять только эту вещь">↻</button>
                   ${removable ? `<button type="button" class="collage-mini-btn remove" data-remove-item="${esc(p.id)}" title="Убрать из образа">✕</button>` : ''}
@@ -1839,7 +2217,7 @@ function openSavedOutfitModal(outfitId) {
                 (p) => `
               <div class="collage-item ${p.in_laundry ? 'in-laundry-tile' : ''}" data-saved-open-item="${esc(p.id)}">
                 <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" />
-                <span class="collage-role-pill">${esc(CAT_LABELS[p.category] || 'Вещь')}</span>
+                <span class="collage-role-pill">${esc(isPerfume(p) ? 'Парфюм' : isOpticalGlasses(p) ? 'Очки' : CAT_LABELS[p.category] || 'Вещь')}</span>
                 ${p.in_laundry ? `<span class="collage-laundry-tag">🧺 в стирке</span>` : ''}
                 <span class="collage-item-lbl">${esc(p.name)}</span>
               </div>`
@@ -2778,6 +3156,39 @@ function buildGapPreviewOutfit(targetCategory, preferredHints = [], seed = 0) {
 }
 
 let gapsOffset = 0;
+let currentIdeasPool = [];
+
+const DISMISSED_IDEAS_KEY = 'atelier_dismissed_ideas_v1';
+function getDismissedIdeas() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(DISMISSED_IDEAS_KEY) || '[]');
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveDismissedIdeas(set) {
+  try {
+    localStorage.setItem(DISMISSED_IDEAS_KEY, JSON.stringify([...set]));
+  } catch {}
+}
+function buildIdeaCardObj(g, seed = 0) {
+  return {
+    title: g.title,
+    category: g.category,
+    color_hex: g.color_hex,
+    badge: g.badge,
+    hints: g.hints || [],
+    lookVibe: g.lookVibe || '',
+    remixSeed: seed,
+    why_fits_you: g.why_fits_you,
+    pairs_with_ids: buildGapPreviewOutfit(g.category, g.hints || [], seed),
+    asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(g.q)}`,
+    google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(g.q + ' zara mango')}`,
+    pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(g.q + ' outfit')}`,
+    search_tags: [g.badge || 'идея']
+  };
+}
 
 function runShopIdeas(mode, query = '') {
   if (mode === 'search' && query) {
@@ -3310,8 +3721,11 @@ function runShopIdeas(mode, query = '') {
     if (!g.badge) g.badge = '🎯 Пробел';
   });
 
+  const dismissed = getDismissedIdeas();
   const filterKind = state.ideasFilter || 'all';
-  let activePool = realGaps.filter((g) => g.need && (filterKind === 'all' || g.kind === filterKind));
+  let activePool = realGaps.filter(
+    (g) => g.need && !dismissed.has(g.title) && (filterKind === 'all' || g.kind === filterKind)
+  );
 
   // For 'all', interleave gaps + new colors + trends + details so EVERY batch feels fresh and diverse!
   if (filterKind === 'all') {
@@ -3334,6 +3748,8 @@ function runShopIdeas(mode, query = '') {
     activePool.sort((a, b) => b.priority - a.priority);
   }
 
+  currentIdeasPool = activePool;
+
   const pageSize = 5;
   const sliceStart = activePool.length > pageSize ? gapsOffset % activePool.length : 0;
   const page = [];
@@ -3351,24 +3767,10 @@ function runShopIdeas(mode, query = '') {
   };
 
   state.ideasSummary = activePool.length
-    ? `Нашла ${activePool.length} идей в разделе «${filterNames[filterKind]}» — листай по кругу кнопкой ниже, к каждой сразу собран примерный лук с твоими вещами:`
-    : `В этом разделе всё уже есть в твоём шкафу — переключи на «Новые цвета» или «Тренды» ✨`;
+    ? `Нашла ${activePool.length} идей в разделе «${filterNames[filterKind]}» — жми «👎 Не моё» на любой, чтобы скрыть и сразу заменить на другую:`
+    : `В этом разделе все идеи уже скрыты или есть в шкафу — переключи фильтр или нажми «Вернуть скрытые» ✨`;
 
-  state.ideasResults = page.map((g, idx) => ({
-    title: g.title,
-    category: g.category,
-    color_hex: g.color_hex,
-    badge: g.badge,
-    hints: g.hints || [],
-    lookVibe: g.lookVibe || '',
-    remixSeed: idx,
-    why_fits_you: g.why_fits_you,
-    pairs_with_ids: buildGapPreviewOutfit(g.category, g.hints || [], idx),
-    asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(g.q)}`,
-    google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(g.q + ' zara mango')}`,
-    pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(g.q + ' outfit')}`,
-    search_tags: [g.badge || 'идея']
-  }));
+  state.ideasResults = page.map((g, idx) => buildIdeaCardObj(g, idx));
 
   renderIdeas();
 }
@@ -3413,11 +3815,18 @@ function renderIdeaCardHtml(idea, idx, isWishlist = false) {
             <span class="muted-xs">${idea.badge ? `${esc(idea.badge)} · ` : ''}${esc(CAT_LABELS[idea.category] || 'Идея')}</span>
           </div>
         </div>
-        ${
-          isWishlist
-            ? `<button type="button" class="icon-mini" data-remove-wish="${idx}" title="Убрать">✕</button>`
-            : `<button type="button" class="icon-mini" data-toggle-wish="${idx}" title="В вишлист">${saved ? '💖' : '🤍'}</button>`
-        }
+        <div class="idea-head-btns">
+          ${
+            !isWishlist && state.ideasMode === 'capsule_gaps'
+              ? `<button type="button" class="idea-dislike-btn" data-dislike-idea="${idx}" title="Не моё — скрыть навсегда и заменить на другую идею">👎 Не моё</button>`
+              : ''
+          }
+          ${
+            isWishlist
+              ? `<button type="button" class="icon-mini" data-remove-wish="${idx}" title="Убрать">✕</button>`
+              : `<button type="button" class="icon-mini" data-toggle-wish="${idx}" title="В вишлист">${saved ? '💖' : '🤍'}</button>`
+          }
+        </div>
       </div>
       ${idea.why_fits_you ? `<p class="idea-why">${esc(idea.why_fits_you)}</p>` : ''}
       ${
@@ -3467,14 +3876,20 @@ function renderIdeas() {
   } else {
     sumEl.classList.add('hidden');
   }
+  const dismissedCount = getDismissedIdeas().size;
+  const resetRow =
+    state.ideasMode === 'capsule_gaps' && dismissedCount > 0
+      ? `<div class="dismissed-reset-row"><button type="button" class="link-subtle-btn" id="ideas-restore-dismissed">Скрыто как «не моё»: ${dismissedCount} · Вернуть все</button></div>`
+      : '';
+
   if (!state.ideasResults.length) {
-    listEl.innerHTML = '';
+    listEl.innerHTML = resetRow;
     return;
   }
   listEl.innerHTML =
     state.ideasResults.map((x, idx) => renderIdeaCardHtml(x, idx, false)).join('') +
     (state.ideasMode === 'capsule_gaps'
-      ? `<button type="button" class="btn btn-soft btn-md full-w" id="ideas-more-btn">🔄 Показать ещё идеи (по кругу)</button>`
+      ? `<button type="button" class="btn btn-soft btn-md full-w" id="ideas-more-btn">🔄 Показать ещё идеи (по кругу)</button>${resetRow}`
       : '');
 }
 
@@ -3506,9 +3921,42 @@ async function persistWishlist(nextWishlist) {
 }
 
 $('ideas-list').addEventListener('click', (e) => {
+  if (e.target.closest('#ideas-restore-dismissed')) {
+    saveDismissedIdeas(new Set());
+    gapsOffset = 0;
+    runShopIdeas('capsule_gaps');
+    showToast('Вернула все скрытые идеи ✨');
+    return;
+  }
+
   if (e.target.closest('#ideas-more-btn')) {
     runShopIdeas('capsule_gaps');
     $('ideas-summary')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  const dislikeBtn = e.target.closest('[data-dislike-idea]');
+  if (dislikeBtn) {
+    const idx = Number(dislikeBtn.dataset.dislikeIdea);
+    const rejected = state.ideasResults[idx];
+    if (!rejected) return;
+    const dismissed = getDismissedIdeas();
+    dismissed.add(rejected.title);
+    saveDismissedIdeas(dismissed);
+
+    // Find a fresh replacement idea from the active pool not already on screen and not dismissed
+    const shownTitles = new Set(state.ideasResults.map((r) => r.title));
+    currentIdeasPool = currentIdeasPool.filter((g) => !dismissed.has(g.title));
+    const replacementRaw = currentIdeasPool.find((g) => !shownTitles.has(g.title));
+
+    if (replacementRaw) {
+      state.ideasResults[idx] = buildIdeaCardObj(replacementRaw, Math.floor(Math.random() * 4));
+      showToast(`👎 Скрыла и заменила на: ${replacementRaw.title}`, 2400);
+    } else {
+      state.ideasResults.splice(idx, 1);
+      showToast('👎 Скрыла эту идею навсегда', 2000);
+    }
+    renderIdeas();
     return;
   }
 
