@@ -80,14 +80,21 @@
       <main class="content-area">
         <!-- TAB 1: TODAY OUTFITS -->
         <section id="tab-today" class="tab-panel active">
-          <!-- Weather strip -->
+          <!-- Weather strip (Today / Tomorrow + selectable time slots) -->
           <div class="weather-card" id="weather-card">
+            <div class="weather-day-row">
+              <button type="button" id="city-btn" class="city-pill">
+                <span>📍</span>
+                <span id="weather-city">Бат-Ям</span>
+              </button>
+              <div class="day-switch" id="day-switch">
+                <button type="button" class="day-btn active" data-day="today">Сегодня</button>
+                <button type="button" class="day-btn" data-day="tomorrow">Завтра</button>
+              </div>
+            </div>
             <div class="weather-top">
               <div>
-                <button type="button" id="city-btn" class="city-pill">
-                  <span>📍</span>
-                  <span id="weather-city">Бат-Ям</span>
-                </button>
+                <div id="weather-date-lbl" class="weather-date-lbl">Загружаю прогноз...</div>
                 <div id="weather-desc" class="weather-desc">Загружаю погоду...</div>
               </div>
               <div class="weather-main-temp">
@@ -95,10 +102,23 @@
                 <span id="weather-temp" class="weather-temp">--°</span>
               </div>
             </div>
-            <div class="weather-timeline">
-              <div class="wt-slot"><span>Утром</span><strong id="wt-morning">--°</strong></div>
-              <div class="wt-slot"><span>Днём</span><strong id="wt-day">--°</strong></div>
-              <div class="wt-slot"><span>Вечером</span><strong id="wt-evening">--°</strong></div>
+            <div class="weather-timeline" id="weather-slots">
+              <button type="button" class="wt-slot active" data-slot="all">
+                <span>Весь день</span>
+                <strong id="wt-all">--°</strong>
+              </button>
+              <button type="button" class="wt-slot" data-slot="morning">
+                <span>Утром</span>
+                <strong id="wt-morning">--°</strong>
+              </button>
+              <button type="button" class="wt-slot" data-slot="day">
+                <span>Днём</span>
+                <strong id="wt-day">--°</strong>
+              </button>
+              <button type="button" class="wt-slot" data-slot="evening">
+                <span>Вечером</span>
+                <strong id="wt-evening">--°</strong>
+              </button>
             </div>
             <div id="weather-advice" class="weather-advice"></div>
           </div>
@@ -106,7 +126,7 @@
           <!-- Occasion & Anchor controls -->
           <div class="stylist-panel">
             <div class="section-row">
-              <h2 class="section-title">Что надеть сегодня</h2>
+              <h2 class="section-title" id="stylist-heading">Что надеть сегодня</h2>
               <span id="clean-count-badge" class="micro-badge">0 чистых</span>
             </div>
 
@@ -114,8 +134,9 @@
               <button type="button" class="pill-chip active" data-occasion="универ">🎓 Универ</button>
               <button type="button" class="pill-chip" data-occasion="прогулка">🌿 Прогулка</button>
               <button type="button" class="pill-chip" data-occasion="свидание">🕯️ Свидание</button>
-              <button type="button" class="pill-chip" data-occasion="дом">🧸 Уют</button>
               <button type="button" class="pill-chip" data-occasion="выход">✨ Выход</button>
+              <button type="button" class="pill-chip" data-occasion="спорт">🏃 Спорт</button>
+              <button type="button" class="pill-chip" data-occasion="дом">🧸 Дом</button>
             </div>
 
             <div class="anchor-row">
@@ -126,10 +147,10 @@
               <button type="button" id="clear-anchor-btn" class="icon-mini hidden" aria-label="Убрать вещь">✕</button>
             </div>
 
-            <input type="text" id="mood-input" class="soft-input" placeholder="Пожелание (напр.: хочу мягкий оверсайз, много ходить)" />
+            <input type="text" id="mood-input" class="soft-input" placeholder="Пожелания (напр.: без сумки, без каблуков, хочу платье, поуютнее)" />
 
             <button type="button" id="generate-outfits-btn" class="btn btn-primary btn-lg">
-              <span>✨ Подобрать аутфиты на день</span>
+              <span>✨ Подобрать образ</span>
             </button>
           </div>
 
