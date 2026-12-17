@@ -368,6 +368,37 @@
       </div>
     </div>
 
+    <!-- MODAL: Saved Outfit Detail -->
+    <div id="outfit-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="saved-outfit-modal-title" class="sheet-title">Сохранённый образ</h3>
+          <button type="button" class="icon-mini" data-close-modal="outfit-modal">✕</button>
+        </div>
+        <div id="saved-outfit-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: Collage Preview & Download -->
+    <div id="collage-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">🖼️ Коллаж образа</h3>
+          <button type="button" class="icon-mini" data-close-modal="collage-modal">✕</button>
+        </div>
+        <div class="collage-preview-wrap">
+          <img id="collage-preview-img" class="collage-preview-img" alt="Коллаж образа" />
+          <p class="micro-tip" style="margin:8px 0 12px">На iPhone можно нажать «Сохранить / Поделиться» или просто зажать картинку пальцем → «Сохранить в Фото» ✨</p>
+          <div class="outfit-actions">
+            <button type="button" id="collage-share-btn" class="btn btn-primary btn-md flex-1">📤 В Фото / Поделиться</button>
+            <button type="button" id="collage-download-btn" class="btn btn-soft btn-md flex-1">⬇️ Скачать</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- MODAL: Anchor Item Picker -->
     <div id="anchor-modal" class="sheet-backdrop hidden">
       <div class="sheet-card">
