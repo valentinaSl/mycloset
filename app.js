@@ -98,6 +98,7 @@ const state = {
   closetSub: 'all',
   closetQuery: '',
   ideasMode: 'capsule_gaps',
+  ideasFilter: 'all',
   ideasSummary: '',
   ideasResults: [],
 
@@ -919,7 +920,7 @@ function itemMatchesColorKey(item, colKey) {
   });
 }
 
-function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 1.6) {
+function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recentIds = null, softMoodColor = false) {
   const targetW = targetWarmthForSlice(slice, c);
   const effTemp = slice.effTemp ?? 20;
   const rainProb = slice.rainProb ?? 0;
@@ -1039,10 +1040,15 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 1.6) {
   if (c.requireScarf && item.category === 'accessory') s += 20;
 
   for (const col of c.wantColors) {
-    if (itemMatchesColorKey(item, col)) s += 24;
+    if (itemMatchesColorKey(item, col)) s += softMoodColor ? 3.5 : 16;
   }
   for (const st of c.wantStyles) {
     if ((item.styles || []).includes(st) || item.fit === st || hay.includes(st)) s += 6;
+  }
+
+  // Strong diversity penalty for items already shown on screen (prevents stuck first item!)
+  if (recentIds && recentIds.has(item.id)) {
+    s -= 12;
   }
 
   // Color harmony with already picked pieces
@@ -1113,7 +1119,7 @@ function summarizeOutfit(pieces, slice, c, occasion, needOuter) {
   };
 }
 
-function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
+function buildOneSmartOutfit(cleanItems, avoidKeys = new Set(), recentIds = new Set()) {
   const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
   const occasion = state.occasion;
   const c = parseMoodConstraints($('mood-input')?.value || '');
@@ -1145,7 +1151,23 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
 
   const allowed = cleanItems.filter((it) => it.id === anchor?.id || passesHardConstraints(it, c, slice, occasion));
 
-  const pickBest = (cat, basePieces, extraFilter = null, jitter = 3.2) => {
+  // If a mood color is selected, collect ALL valid color-matching hero candidates across categories
+  // so every click rotates WHICH piece carries the mood color instead of pinning the same top forever!
+  const moodColorHeroes = state.moodColor
+    ? allowed.filter((it) => {
+        if (!itemMatchesColorKey(it, state.moodColor)) return false;
+        if (it.category === 'outerwear' && !needOuter && !c.requireJacket && !c.requireBlazer && !c.requireCardigan && !c.requireZip) {
+          return false;
+        }
+        if (it.category === 'accessory' && isColdOnlyAccessory(it) && effTemp > 16 && !c.requireScarf) {
+          return false;
+        }
+        if (anchor && isLayerConflict([anchor], it)) return false;
+        return true;
+      })
+    : [];
+
+  const pickBest = (cat, basePieces, extraFilter = null, jitter = 4.5, softMoodColor = false) => {
     let pool = allowed.filter((i) => i.category === cat && !isLayerConflict(basePieces, i));
     if (extraFilter) {
       const strict = pool.filter(extraFilter);
@@ -1153,57 +1175,78 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
     }
     if (!pool.length) return null;
     const ranked = pool
-      .map((it) => ({ it, sc: scoreCandidate(it, basePieces, c, slice, occasion, jitter) }))
+      .map((it) => ({ it, sc: scoreCandidate(it, basePieces, c, slice, occasion, jitter, recentIds, softMoodColor) }))
       .sort((a, b) => b.sc - a.sc);
-    return ranked[0]?.it || null;
+    // Pick among close top contenders (within 4.5 pts of top score) for lively variety!
+    const topScore = ranked[0].sc;
+    const nearTop = ranked.filter((x) => topScore - x.sc <= 4.5).slice(0, 4);
+    const chosen = nearTop[Math.floor(Math.random() * nearTop.length)] || ranked[0];
+    return chosen?.it || null;
   };
 
   let bestCandidate = null;
-  for (let attempt = 0; attempt < 18; attempt++) {
+  for (let attempt = 0; attempt < 22; attempt++) {
     const pieces = [];
     if (anchor) pieces.push(anchor);
 
+    // Pick a rotating hero piece for moodColor (preferring ones NOT shown on the previous screen!)
+    let colorHero = null;
+    if (moodColorHeroes.length && !(anchor && itemMatchesColorKey(anchor, state.moodColor))) {
+      const freshHeroes = moodColorHeroes.filter((h) => !recentIds.has(h.id) && !isLayerConflict(pieces, h));
+      const heroPool = freshHeroes.length ? freshHeroes : moodColorHeroes.filter((h) => !isLayerConflict(pieces, h));
+      if (heroPool.length) {
+        const scoredH = heroPool
+          .map((h) => ({ h, sc: scoreCandidate(h, pieces, c, slice, occasion, 7.5, recentIds, true) }))
+          .sort((a, b) => b.sc - a.sc);
+        colorHero = scoredH[Math.floor(Math.random() * Math.min(3, scoredH.length))]?.h || scoredH[0].h;
+        if (colorHero) pieces.push(colorHero);
+      }
+    }
+    const alreadyHasMoodColor = Boolean(state.moodColor && pieces.some((p) => itemMatchesColorKey(p, state.moodColor)));
+
     const hasDressPool = allowed.some((i) => i.category === 'dress');
+    const hasDressInPieces = pieces.some((p) => p.category === 'dress');
+    const hasTopOrBottomInPieces = pieces.some((p) => p.category === 'top' || p.category === 'bottom');
     const useDress =
-      anchor?.category === 'dress' ||
-      (c.requireDress && hasDressPool && anchor?.category !== 'top' && anchor?.category !== 'bottom') ||
-      (!anchor &&
-        !c.forbidDress &&
-        !c.requireJeans &&
-        !c.requireShorts &&
-        !c.requireLeggings &&
-        !c.requirePants &&
-        !c.requireSweater &&
-        hasDressPool &&
-        (occasion === 'свидание' || occasion === 'выход') &&
-        Math.random() < 0.45);
+      hasDressInPieces ||
+      (!hasTopOrBottomInPieces &&
+        ((c.requireDress && hasDressPool) ||
+          (!anchor &&
+            !c.forbidDress &&
+            !c.requireJeans &&
+            !c.requireShorts &&
+            !c.requireLeggings &&
+            !c.requirePants &&
+            !c.requireSweater &&
+            hasDressPool &&
+            (occasion === 'свидание' || occasion === 'выход') &&
+            Math.random() < 0.45)));
 
     if (useDress) {
-      if (!anchor || anchor.category !== 'dress') {
-        const dr = pickBest('dress', pieces);
+      if (!hasDressInPieces) {
+        const dr = pickBest('dress', pieces, null, 4.5, alreadyHasMoodColor);
         if (dr) pieces.push(dr);
       }
     } else {
-      // Pick top
-      if (!anchor || anchor.category !== 'top') {
-        // If anchor is a mid-layer (cardigan/zip/blazer), strictly pick a base non-heavy top!
-        const topFilter =
-          anchor && isMidLayer(anchor)
-            ? (t) => !isHeavyTop(t)
-            : c.requireSweater
-            ? (t) => isHeavyTop(t)
-            : null;
-        const t = pickBest('top', pieces, topFilter);
+      // Pick top (only if not already picked as anchor or colorHero)
+      if (!pieces.some((p) => p.category === 'top')) {
+        const hasMidAlready = pieces.some(isMidLayer);
+        const topFilter = hasMidAlready
+          ? (t) => !isHeavyTop(t)
+          : c.requireSweater
+          ? (t) => isHeavyTop(t)
+          : null;
+        const t = pickBest('top', pieces, topFilter, 4.8, alreadyHasMoodColor);
         if (t) pieces.push(t);
       }
-      // Pick bottom
-      if (!anchor || anchor.category !== 'bottom') {
+      // Pick bottom (only if not already picked as anchor or colorHero)
+      if (!pieces.some((p) => p.category === 'bottom')) {
         let botFilter = null;
         if (c.requireJeans) botFilter = isJeans;
         else if (c.requireShorts) botFilter = isShorts;
         else if (c.requireLeggings) botFilter = isLeggings;
         else if (c.requirePants) botFilter = isPants;
-        const b = pickBest('bottom', pieces, botFilter);
+        const b = pickBest('bottom', pieces, botFilter, 4.8, alreadyHasMoodColor);
         if (b) pieces.push(b);
       }
     }
@@ -1216,6 +1259,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
     const hasMidNow = pieces.some(isMidLayer);
     const hasRealCoatNow = pieces.some(isTrueCoatOrJacket);
     const hasDressNow = pieces.some((p) => p.category === 'dress');
+    const softCol = Boolean(state.moodColor && pieces.some((p) => itemMatchesColorKey(p, state.moodColor)));
 
     // Step 1: Mid-layer (zip-up / cardigan / blazer) if no heavy top and no mid-layer yet
     const wantMidLayer =
@@ -1235,7 +1279,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       else if (c.requireCardigan) midFilter = isCardigan;
       else if (c.requireZip) midFilter = isZipUp;
       else if (occasion === 'деловая') midFilter = isBlazer;
-      const mid = pickBest('outerwear', pieces, midFilter);
+      const mid = pickBest('outerwear', pieces, midFilter, 4.5, softCol);
       if (mid && isMidLayer(mid)) pieces.push(mid);
     }
 
@@ -1250,7 +1294,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
         (needOuter && !pieces.some((p) => p.category === 'outerwear')));
 
     if (wantRealCoat) {
-      const coat = pickBest('outerwear', pieces, isTrueCoatOrJacket);
+      const coat = pickBest('outerwear', pieces, isTrueCoatOrJacket, 4.5, softCol);
       if (coat && isTrueCoatOrJacket(coat)) pieces.push(coat);
     }
 
@@ -1261,7 +1305,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       else if (c.requireHeels) shoeFilter = isHeels;
       else if (c.requireSneakers) shoeFilter = isSneakerOrKeds;
       else if (isHeavyRain) shoeFilter = (sh) => isRainBoots(sh) || (!isCanvasOrMeshShoe(sh) && !/слингбэк/.test(itemHaystack(sh)));
-      const sh = pickBest('shoes', pieces, shoeFilter);
+      const sh = pickBest('shoes', pieces, shoeFilter, 4.5, softCol);
       if (sh) pieces.push(sh);
     }
 
@@ -1272,18 +1316,17 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       if (occasion === 'универ' && !c.requireSmallBag) {
         bagFilter = (bg) => getBagVolume(bg) === 'large';
       }
-      const bg = pickBest('bag', pieces, bagFilter);
+      const bg = pickBest('bag', pieces, bagFilter, 4.5, softCol);
       if (bg) pieces.push(bg);
     }
 
-    // Optional accessories: cold scarf/hat when <= 15°C + up to 1-2 style details (scrunchies, hair clips, jewelry, belt, sunglasses, socks, lip gloss)
+    // Optional accessories: cold scarf/hat when <= 15°C + up to 1-2 style details
     if (!c.forbidAccessory) {
       const wantColdAcc = c.requireScarf || (effTemp <= 15 && Math.random() < 0.7);
       if (wantColdAcc && !pieces.some((p) => p.category === 'accessory' && isColdOnlyAccessory(p))) {
-        const coldAcc = pickBest('accessory', pieces, isColdOnlyAccessory);
+        const coldAcc = pickBest('accessory', pieces, isColdOnlyAccessory, 4.5, softCol);
         if (coldAcc && isColdOnlyAccessory(coldAcc)) pieces.push(coldAcc);
       }
-      // Also pick 1 style detail (hair clip / scrunchie / jewelry / belt / socks / sunglasses) if available!
       const styleDetails = allowed.filter(
         (i) =>
           isStyleDetailAccessory(i) &&
@@ -1292,7 +1335,7 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       );
       if (styleDetails.length) {
         const rankedDet = styleDetails
-          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 3.5) }))
+          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 4.5, recentIds, softCol) }))
           .sort((a, b) => b.sc - a.sc);
         if (rankedDet[0]) pieces.push(rankedDet[0].it);
       }
@@ -1304,13 +1347,17 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
 
     const key = pieces.map((p) => p.id).sort().join('|');
     const hasMoodColor = !state.moodColor || pieces.some((p) => itemMatchesColorKey(p, state.moodColor));
+    const overlapCount = pieces.filter((p) => recentIds.has(p.id) && p.id !== anchor?.id).length;
+
     if (pieces.length >= 2) {
-      if (!bestCandidate || (hasMoodColor && !bestCandidate.hasMoodColor)) {
-        bestCandidate = { pieces, key, hasMoodColor };
-      } else if (hasMoodColor && !avoidKeys.has(key)) {
-        bestCandidate = { pieces, key, hasMoodColor };
+      if (
+        !bestCandidate ||
+        (hasMoodColor && !bestCandidate.hasMoodColor) ||
+        (hasMoodColor === bestCandidate.hasMoodColor && overlapCount < bestCandidate.overlapCount)
+      ) {
+        bestCandidate = { pieces, key, hasMoodColor, overlapCount };
       }
-      if (hasMoodColor && !avoidKeys.has(key)) break;
+      if (hasMoodColor && !avoidKeys.has(key) && overlapCount <= 2) break;
     }
   }
 
@@ -1325,13 +1372,22 @@ function generateNextOutfit(resetHistory = false) {
     return;
   }
 
+  // Remember items currently on screen BEFORE resetting history, so switching color / clicking Next genuinely changes items!
+  const prevShown = state.outfitHistory[state.outfitIndex];
+  const recentIds = new Set(prevShown?.item_ids || []);
+  if (!resetHistory && state.outfitIndex > 0) {
+    (state.outfitHistory[state.outfitIndex - 1]?.item_ids || []).forEach((id) => recentIds.add(id));
+  }
+
   if (resetHistory) {
     state.outfitHistory = [];
     state.outfitIndex = -1;
   }
 
   const avoidKeys = new Set(state.outfitHistory.map((o) => [...o.item_ids].sort().join('|')));
-  const next = buildOneSmartOutfit(cleanItems, avoidKeys);
+  if (prevShown) avoidKeys.add([...prevShown.item_ids].sort().join('|'));
+
+  const next = buildOneSmartOutfit(cleanItems, avoidKeys, recentIds);
   if (!next) {
     showToast('Под такие строгие пожелания сейчас нет чистой комбинации — попробуй смягчить фильтр', 3600);
     return;
@@ -1358,6 +1414,12 @@ function swapSingleItemInOutfit(itemId) {
   const target = byId.get(itemId);
   if (!target) return;
 
+  // If user swaps the anchored item itself, release the anchor lock cleanly
+  if (state.anchorItemId === itemId) {
+    state.anchorItemId = null;
+    renderTodayMeta();
+  }
+
   const others = current.item_ids
     .filter((id) => id !== itemId)
     .map((id) => byId.get(id))
@@ -1368,7 +1430,7 @@ function swapSingleItemInOutfit(itemId) {
   const c = parseMoodConstraints($('mood-input')?.value || '');
   const cleanItems = state.items.filter((i) => !i.in_laundry);
 
-  // Find all valid replacements for this exact slot
+  // Strict candidates first (respecting weather + occasion + wishes + layer rules)
   let candidates = cleanItems.filter(
     (cand) =>
       cand.id !== itemId &&
@@ -1377,23 +1439,37 @@ function swapSingleItemInOutfit(itemId) {
       !isLayerConflict(others, cand)
   );
 
-  // Keep uni bag volume rule when swapping a bag
+  // Keep uni bag volume rule when swapping a bag (unless no other large bag exists)
   if (target.category === 'bag' && occasion === 'универ' && !c.requireSmallBag) {
     const bigOnes = candidates.filter((bg) => getBagVolume(bg) === 'large');
     if (bigOnes.length) candidates = bigOnes;
   }
 
-  // Preserve exact outer sub-role (mid-layer vs real coat) when swapping one outer in a 3-layer outfit!
+  // Preserve exact outer sub-role (mid-layer vs real coat) when swapping one outer in a 3-layer outfit
   if (target.category === 'outerwear') {
     if (isTrueCoatOrJacket(target) && (others.some(isHeavyTop) || others.some(isMidLayer))) {
-      candidates = candidates.filter(isTrueCoatOrJacket);
+      const coats = candidates.filter(isTrueCoatOrJacket);
+      if (coats.length) candidates = coats;
     } else if (isMidLayer(target) && others.some(isTrueCoatOrJacket)) {
-      candidates = candidates.filter(isMidLayer);
+      const mids = candidates.filter(isMidLayer);
+      if (mids.length) candidates = mids;
     }
   }
 
+  // Gentle fallback if weather cutoff left 0 options (still strictly obeys user's explicit forbids & layer conflict!)
   if (!candidates.length) {
-    showToast(`Другой подходящей вещи (${CAT_LABELS[target.category] || 'этой категории'}) под погоду и пожелания сейчас нет`, 2800);
+    candidates = cleanItems.filter((cand) => {
+      if (cand.id === itemId || cand.category !== target.category) return false;
+      if (isLayerConflict(others, cand)) return false;
+      if (c.forbidHeels && cand.category === 'shoes' && isHeels(cand)) return false;
+      if (c.forbidBag && cand.category === 'bag') return false;
+      if (c.forbidShorts && isShorts(cand)) return false;
+      return true;
+    });
+  }
+
+  if (!candidates.length) {
+    showToast(`В шкафу пока нет другой чистой вещи (${CAT_LABELS[target.category] || 'этой категории'})`, 2600);
     return;
   }
 
@@ -1408,13 +1484,12 @@ function swapSingleItemInOutfit(itemId) {
 
   let fresh = candidates.filter((cand) => !state.swapTried[roleKey].has(cand.id));
   if (!fresh.length) {
-    // Full cycle done — start over from best match (excluding current item)
     state.swapTried[roleKey] = new Set([itemId]);
     fresh = candidates;
   }
 
   const ranked = fresh
-    .map((cand) => ({ cand, sc: scoreCandidate(cand, others, c, slice, occasion, 0.6) }))
+    .map((cand) => ({ cand, sc: scoreCandidate(cand, others, c, slice, occasion, 1.8, null, true) }))
     .sort((a, b) => b.sc - a.sc);
   const replacement = ranked[0].cand;
   state.swapTried[roleKey].add(replacement.id);
@@ -2602,42 +2677,104 @@ function guessCategoryFromText(text) {
   return 'top';
 }
 
-function findBestPairsInCloset(targetCategory, preferredColors = []) {
-  const items = state.items.filter((i) => !i.in_laundry);
-  const pool = items.length ? items : state.items;
-  const companionCats = {
-    bottom: ['top', 'outerwear', 'shoes'],
-    top: ['bottom', 'outerwear', 'bag'],
-    outerwear: ['top', 'bottom', 'dress'],
-    shoes: ['bottom', 'dress', 'outerwear'],
-    bag: ['outerwear', 'dress', 'bottom'],
-    dress: ['outerwear', 'shoes', 'bag'],
-    accessory: ['outerwear', 'bottom', 'top']
-  }[targetCategory] || ['top', 'bottom', 'outerwear'];
-
-  const scored = pool
-    .filter((i) => companionCats.includes(i.category))
-    .map((i) => {
-      let sc = 1;
-      const hay = itemHaystack(i);
-      if (isNeutralItem(i)) sc += 2;
-      if (preferredColors.some((c) => hay.includes(c))) sc += 4;
-      if (i.favorite) sc += 2;
-      return { i, sc };
-    })
-    .sort((a, b) => b.sc - a.sc);
-
-  // Pick diverse categories for preview strip
-  const picked = [];
-  const seenCat = new Set();
-  for (const x of scored) {
-    if (!seenCat.has(x.i.category) || picked.length < 4) {
-      picked.push(x.i.id);
-      seenCat.add(x.i.category);
-    }
-    if (picked.length >= 4) break;
+function makeGapGhostSvg(title, category, colorHex = '#C88288') {
+  const s = String(title || '').toLowerCase();
+  const fill = colorHex || '#C88288';
+  let shape = '';
+  if (/юбк/.test(s)) {
+    shape = '<path d="M148 108 L252 108 L295 365 Q200 385 105 365 Z"/>';
+  } else if (/брюк|палаццо|джинс/.test(s) || category === 'bottom') {
+    shape = '<path d="M134 102 L266 102 L292 372 L212 372 L200 220 L188 372 L108 372 Z"/>';
+  } else if (/тренч|пальт|куртк/.test(s) || category === 'outerwear') {
+    shape = '<path d="M142 96 L180 96 L200 155 L220 96 L258 96 L318 160 L296 290 L268 278 L280 376 L120 376 L132 278 L104 290 L82 160 Z"/><line x1="126" y1="226" x2="274" y2="226" stroke="rgba(255,255,255,0.65)" stroke-width="8"/>';
+  } else if (/сандал|босонож|мюл/.test(s)) {
+    shape = '<path d="M88 286 Q190 278 312 296 Q320 318 300 326 L92 326 Q78 314 88 286 Z"/><path d="M132 288 Q168 232 235 245 Q255 262 246 292" fill="none" stroke="' + fill + '" stroke-width="18" stroke-linecap="round"/>';
+  } else if (/лофер|балетк|обув|туфл|кроссов/.test(s) || category === 'shoes') {
+    shape = '<path d="M88 242 Q120 276 196 260 L248 274 Q314 282 316 312 Q316 330 294 332 L92 332 Q78 320 82 286 Z"/>';
+  } else if (/ремен/.test(s)) {
+    shape = '<ellipse cx="200" cy="240" rx="112" ry="52" fill="none" stroke="' + fill + '" stroke-width="26"/><rect x="172" y="168" width="56" height="44" rx="10" fill="none" stroke="#C89B5B" stroke-width="10"/>';
+  } else if (/крабик|резинк|детал|очк|украшен/.test(s) || category === 'accessory') {
+    shape = '<circle cx="152" cy="222" r="46" fill="none" stroke="' + fill + '" stroke-width="14"/><circle cx="248" cy="222" r="46" fill="none" stroke="' + fill + '" stroke-width="14"/><line x1="196" y1="222" x2="204" y2="222" stroke="' + fill + '" stroke-width="12"/><circle cx="200" cy="316" r="24" fill="' + fill + '" opacity="0.7"/>';
+  } else if (category === 'bag') {
+    shape = '<path d="M148 164 Q200 72 252 164" fill="none" stroke="' + fill + '" stroke-width="16" stroke-linecap="round"/><path d="M104 166 L296 166 L282 356 Q280 370 264 370 L136 370 Q120 370 118 356 Z"/>';
+  } else if (category === 'dress') {
+    shape = '<path d="M156 100 L184 100 Q200 128 216 100 L244 100 L260 190 L300 372 L100 372 L140 190 Z"/>';
+  } else {
+    shape = '<path d="M138 110 L176 98 L200 130 L224 98 L262 110 L322 178 L292 276 L260 258 L260 368 L140 368 L140 258 L108 276 L78 178 Z"/>';
   }
-  return picked;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 480">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FFFDFB"/><stop offset="100%" stop-color="#F6ECEB"/></linearGradient></defs>
+    <rect width="400" height="480" fill="url(#g)"/>
+    <ellipse cx="200" cy="396" rx="108" ry="16" fill="rgba(177,104,111,0.12)"/>
+    <g fill="${fill}" fill-opacity="0.86" stroke="rgba(52,42,38,0.22)" stroke-width="4" stroke-linejoin="round">${shape}</g>
+  </svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function buildGapPreviewOutfit(targetCategory, preferredHints = [], seed = 0) {
+  const pool = state.items.filter((i) => !i.in_laundry);
+  const all = pool.length >= 4 ? pool : state.items;
+
+  // Define complementary 3-slot recipe so the missing item completes a REAL outfit!
+  const recipesByCat = {
+    shoes: [
+      ['outerwear', 'top', 'bottom'],
+      ['dress', 'outerwear', 'bag'],
+      ['top', 'bottom', 'bag']
+    ],
+    bottom: [
+      ['outerwear', 'top', 'shoes'],
+      ['top', 'shoes', 'bag'],
+      ['outerwear', 'top', 'bag']
+    ],
+    outerwear: [
+      ['top', 'bottom', 'shoes'],
+      ['dress', 'shoes', 'bag'],
+      ['top', 'bottom', 'bag']
+    ],
+    top: [
+      ['bottom', 'outerwear', 'shoes'],
+      ['bottom', 'shoes', 'bag'],
+      ['bottom', 'outerwear', 'bag']
+    ],
+    bag: [
+      ['outerwear', 'top', 'bottom'],
+      ['top', 'bottom', 'shoes'],
+      ['dress', 'outerwear', 'shoes']
+    ],
+    accessory: [
+      ['outerwear', 'top', 'bottom'],
+      ['top', 'bottom', 'shoes'],
+      ['dress', 'outerwear', 'bag']
+    ],
+    dress: [
+      ['outerwear', 'shoes', 'bag']
+    ]
+  };
+
+  const recipes = recipesByCat[targetCategory] || [['top', 'bottom', 'shoes']];
+  const recipe = recipes[seed % recipes.length];
+  const picked = [];
+
+  for (const cat of recipe) {
+    const cands = all
+      .filter((i) => i.category === cat && !isLayerConflict(picked, i) && !isRainBoots(i))
+      .map((i) => {
+        let sc = 1;
+        const hay = itemHaystack(i);
+        if (preferredHints.some((h) => hay.includes(h))) sc += 7;
+        if (isNeutralItem(i)) sc += 2;
+        if (i.favorite) sc += 2;
+        for (const p of picked) sc += colorHarmonyScore(i, p);
+        return { i, sc };
+      })
+      .sort((a, b) => b.sc - a.sc);
+    if (!cands.length) continue;
+    const pickIdx = seed === 0 ? 0 : (seed % Math.min(5, cands.length));
+    picked.push(cands[pickIdx].i);
+  }
+
+  return picked.map((p) => p.id);
 }
 
 let gapsOffset = 0;
@@ -2646,7 +2783,7 @@ function runShopIdeas(mode, query = '') {
   if (mode === 'search' && query) {
     const enQuery = ruFashionToEn(query);
     const cat = guessCategoryFromText(query);
-    const pairs = findBestPairsInCloset(cat);
+    const lookIds = buildGapPreviewOutfit(cat, [], 0);
     const isTranslated = enQuery.toLowerCase() !== query.trim().toLowerCase();
 
     state.ideasSummary = isTranslated
@@ -2658,8 +2795,10 @@ function runShopIdeas(mode, query = '') {
         title: query,
         category: cat,
         color_hex: '#C88288',
-        why_fits_you: `Точный поиск на ASOS («${enQuery}») + сразу подобрала вещи из твоего шкафа, с которыми это круто подружится.`,
-        pairs_with_ids: pairs,
+        hints: [],
+        remixSeed: 0,
+        why_fits_you: `Точный поиск на ASOS («${enQuery}») + сразу собрала примерный образ с вещами из твоего шкафа.`,
+        pairs_with_ids: lookIds,
         asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(enQuery)}`,
         google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(enQuery + ' zara mango cos')}`,
         pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(enQuery + ' outfit aesthetic')}`,
@@ -2669,8 +2808,10 @@ function runShopIdeas(mode, query = '') {
         title: `${query} — в стиле minimal / Pinterest`,
         category: cat,
         color_hex: '#B79C87',
+        hints: ['минимализм', 'база'],
+        remixSeed: 1,
         why_fits_you: 'Более спокойная эстетичная выборка без лишнего принта — хорошо впишется в твою молочно-шоколадно-чёрную базу.',
-        pairs_with_ids: pairs,
+        pairs_with_ids: buildGapPreviewOutfit(cat, ['минимализм', 'база'], 1),
         asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(enQuery + ' minimal')}`,
         google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(query + ' купить израиль')}`,
         pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(enQuery + ' street style')}`,
@@ -2683,7 +2824,7 @@ function runShopIdeas(mode, query = '') {
 
   // ====================================================================
   // REAL DYNAMIC CAPSULE GAP ANALYZER (inspects actual 90+ closet items!)
-  // Automatically hides any gap the moment you actually own that item!
+  // Builds a real visual preview outfit with YOUR items + the missing piece!
   // ====================================================================
   const items = state.items;
   const matchAny = (fn) => items.filter(fn);
@@ -2752,8 +2893,9 @@ function runShopIdeas(mode, query = '') {
       title: 'Кожаные лоферы или балетки Mary Jane',
       category: 'shoes',
       color_hex: '#2B1F1E',
-      why_fits_you: `Реальный пробел: у тебя ${shoesCnt} пар обуви, но когда хочется «без каблуков» под пиджак, платье или в кафе — есть только кроссовки и кеды. Чёрные или бордовые лоферы закроют и универ, и деловые встречи, и свидания.`,
-      pairs_with_ids: findBestPairsInCloset('shoes', ['пиджак', 'чёрн', 'бордов', 'джинс']),
+      hints: ['пиджак', 'чёрн', 'бордов', 'джинс'],
+      lookVibe: 'собранный лук в кафе, универ и на деловую — красиво и вообще без каблуков',
+      why_fits_you: `У тебя ${shoesCnt} пар обуви, но когда хочется «без каблуков» под пиджак или платье — есть только кроссовки и кеды.`,
       q: 'women black burgundy leather loafers mary jane flats'
     },
     {
@@ -2762,48 +2904,53 @@ function runShopIdeas(mode, query = '') {
       title: 'Широкие костюмные брюки-палаццо',
       category: 'bottom',
       color_hex: '#262528',
-      why_fits_you: `У тебя целых ${blazersCnt} классных пиджаков и ${jeansCnt} пар джинсов, но 0 классических брюк (только 2 трикотажных). Чёрные или шоколадные палаццо мгновенно сделают образы в кафе, на деловую и на выход в 2 раза дороже.`,
-      pairs_with_ids: findBestPairsInCloset('bottom', ['пиджак', 'лонгслив', 'слингбэк']),
+      hints: ['пиджак', 'лонгслив', 'слингбэк', 'ботильон'],
+      lookVibe: 'дорогой минималистичный образ на деловую, в кафе или на выход вместо джинсов',
+      why_fits_you: `У тебя целых ${blazersCnt} классных пиджаков и ${jeansCnt} пар джинсов, но 0 классических брюк.`,
       q: 'women wide leg tailored trousers black chocolate'
     },
     {
       need: !hasSkirt,
       priority: 92,
-      title: 'Сатиновая миди-юбка (шоколад / чёрная / молочная)',
+      title: 'Сатиновая миди-юбка (шоколад / чёрная)',
       category: 'bottom',
       color_hex: '#5D4037',
-      why_fits_you: 'В шкафу ровно 0 юбок! Струящаяся сатиновая миди-юбка дружит вообще со всем, что у тебя уже есть: со свитерами и ботильонами в прохладу, с пиджаками в кафе, с майками и кедами весной.',
-      pairs_with_ids: findBestPairsInCloset('bottom', ['свитер', 'кардиган', 'пиджак', 'лонгслив']),
+      hints: ['свитер', 'кардиган', 'пиджак', 'ботильон'],
+      lookVibe: 'нежный Pinterest-образ на свидание и в кафе (и со свитером, и с пиджаком)',
+      why_fits_you: 'В шкафу ровно 0 юбок — сатиновая миди сразу откроет десяток женственных луков.',
       q: 'women satin slip midi skirt chocolate brown black'
     },
     {
       need: !hasSummerSandals,
       priority: 88,
-      title: 'Минималистичные кожаные сандалии или мюли',
+      title: 'Минималистичные кожаные сандалии',
       category: 'shoes',
       color_hex: '#9E785D',
-      why_fits_you: `В шкафу ${lightDressesCnt || dressesCnt} лёгких летних платьев и 3 пары шорт, но 0 открытой летней обуви! Для израильской жары +28° кожаные минималистичные сандалии (чёрные или коньячные) — чистый мастхэв.`,
-      pairs_with_ids: findBestPairsInCloset('shoes', ['плать', 'шорт', 'майк']),
+      hints: ['плать', 'шорт', 'майк', 'лето'],
+      lookVibe: 'лёгкий летний образ на израильскую жару +28° без закрытых кед',
+      why_fits_you: `В шкафу ${lightDressesCnt || dressesCnt} летних платьев и 3 пары шорт, но 0 открытой обуви на жару.`,
       q: 'women minimalist leather flat sandals black brown'
     },
     {
       need: !hasTrenchOrLightJacket,
       priority: 84,
-      title: 'Бежевый тренч или лёгкая демисезонная куртка',
+      title: 'Бежевый классический тренч',
       category: 'outerwear',
       color_hex: '#CBB9A1',
-      why_fits_you: `Из настоящей верхней одежды от ветра и дождя у тебя только ${realCoatsCnt} тёплые вещи (кожаный бомбер и полупальто), а на израильские +16–20° с ветром и моросью тренч идеален — и поверх худи, и поверх платья.`,
-      pairs_with_ids: findBestPairsInCloset('outerwear', ['джинс', 'плать', 'лонгслив', 'кроссов']),
+      hints: ['джинс', 'лонгслив', 'кроссов', 'кеды'],
+      lookVibe: 'идеальный образ на +16–20° с ветром и моросью, когда в полупальто жарко',
+      why_fits_you: `Из настоящих курток от дождя только ${realCoatsCnt} тёплые вещи, на межсезонье не хватает тренча.`,
       q: 'women classic beige belted trench coat'
     },
     {
       need: !hasLightShirt,
       priority: 80,
-      title: 'Белая или голубая оверсайз-рубашка (хлопок/лён)',
+      title: 'Белая или голубая оверсайз-рубашка',
       category: 'top',
-      color_hex: '#EEF3F7',
-      why_fits_you: 'Из рубашек сейчас только красная акцентная. Светлая оверсайз-рубашка работает в 3 режимах: нараспашку поверх маек в жару, под свитер/жилет зимой и заправленной в джинсы в универ.',
-      pairs_with_ids: findBestPairsInCloset('top', ['джинс', 'майк', 'свитер']),
+      color_hex: '#DCE6F0',
+      hints: ['джинс', 'майк', 'пиджак', 'кеды'],
+      lookVibe: 'свежий слоистый образ на пары и прогулку круглый год',
+      why_fits_you: 'Из рубашек сейчас только красная акцентная — светлая оверсайз-рубашка свяжет весь шкаф.',
       q: 'women white light blue oversized cotton poplin shirt'
     },
     {
@@ -2812,18 +2959,20 @@ function runShopIdeas(mode, query = '') {
       title: 'Кожаный ремень с аккуратной пряжкой',
       category: 'accessory',
       color_hex: '#3A2A22',
-      why_fits_you: `У тебя ${jeansCnt} пар джинсов (включая большие бойфренды и баллоны) и 0 ремней! Один чёрный или шоколадный кожаный ремень моментально собирает посадку и делает образ завершённым.`,
-      pairs_with_ids: findBestPairsInCloset('accessory', ['джинс', 'пиджак']),
+      hints: ['джинс', 'пиджак', 'лонгслив'],
+      lookVibe: 'собранная талия в широких джинсах и законченный силуэт',
+      why_fits_you: `У тебя ${jeansCnt} пар джинсов (включая большие бойфренды и баллоны) и 0 ремней.`,
       q: 'women minimalist black brown leather belt gold buckle'
     },
     {
       need: !hasHairOrJewelry,
       priority: 72,
-      title: 'Детали стиля: крабики, шёлковые резинки, очки, украшения',
+      title: 'Крабики, шёлковые резинки, очки, серьги',
       category: 'accessory',
       color_hex: '#C9A27E',
-      why_fits_you: 'В разделе «Детали» сейчас только 2 зимних шарфа. Фоткай свои любимые резинки, крабики, серёжки, часы и очки — или докинь на ASOS базовые очки и крупные серьги-кольца, они сразу «делают» коллажи как на Pinterest!',
-      pairs_with_ids: findBestPairsInCloset('accessory', ['пиджак', 'плать', 'лонгслив']),
+      hints: ['пиджак', 'плать', 'лонгслив', 'кардиган'],
+      lookVibe: 'живой образ с деталями как на досках Pinterest (и коллажи станут вдвое красивее!)',
+      why_fits_you: 'В разделе «Детали» сейчас только 2 зимних шарфа — добавь свои резинки, крабики и украшения.',
       q: 'women claw hair clip silk scrunchie gold hoop earrings sunglasses'
     },
     {
@@ -2832,59 +2981,408 @@ function runShopIdeas(mode, query = '') {
       title: 'Молочный гладкий базовый лонгслив',
       category: 'top',
       color_hex: '#F2ECE1',
-      why_fits_you: 'Почти все твои лонгсливы тёмные (серые, чёрные, шоколадные), а светлый — только тёплая термокофта. Молочный гладкий лонгслив идеально освежит чёрный пиджак, шоколадный бомбер и бордовый кардиган.',
-      pairs_with_ids: findBestPairsInCloset('top', ['пиджак', 'бомбер', 'бордов', 'джинс']),
+      hints: ['пиджак', 'бомбер', 'бордов', 'джинс'],
+      lookVibe: 'мягкий светлый базовый слой, который освежает тёмные пиджаки и куртку',
+      why_fits_you: 'Почти все лонгсливы тёмные, а светлый — только тёплая термокофта.',
       q: 'women cream fitted scoop neck long sleeve top'
     },
     {
       need: !hasBlackLargeTote,
       priority: 62,
-      title: 'Большой чёрный кожаный тоут в универ (под iPad)',
+      title: 'Большой чёрный кожаный тоут (под iPad)',
       category: 'bag',
       color_hex: '#1F1F21',
-      why_fits_you: 'Чёрные сумки у тебя сейчас только маленькие (мини-сумка, багет, мини-рюкзак), а большие тоуты — кофейный и серый. Структурированный чёрный кожаный тоут закроет дождливые дни в универе и деловые встречи.',
-      pairs_with_ids: findBestPairsInCloset('bag', ['полупальто', 'пиджак', 'ботильон']),
+      hints: ['полупальто', 'пиджак', 'ботильон', 'джинс'],
+      lookVibe: 'строгий водостойкий образ в универ и на деловую в дождь',
+      why_fits_you: 'Чёрные сумки у тебя сейчас только маленькие, а большие тоуты — кофейный и серый.',
       q: 'women black structured faux leather work tote bag laptop'
     },
     {
       need: !hasLightSweater,
+      kind: 'gap',
+      badge: '🎯 Пробел',
       priority: 58,
-      title: 'Мягкий молочный или бордовый вязаный свитер',
+      title: 'Мягкий молочный вязаный свитер',
       category: 'top',
       color_hex: '#E9DFD1',
-      why_fits_you: 'У тебя много крутых кардиганов, но всего 2 самостоятельных свитера (серый и полосатый). Уютный молочный свитер мягко подсветит лицо в пасмурные зимние дни.',
-      pairs_with_ids: findBestPairsInCloset('top', ['джинс', 'полупальто', 'бомбер']),
+      hints: ['джинс', 'полупальто', 'бомбер', 'ботильон'],
+      lookVibe: 'уютный светлый зимний образ в пасмурную погоду',
+      why_fits_you: 'У тебя всего 2 самостоятельных свитера (серый и полосатый).',
       q: 'women cream soft knit crewneck sweater oversized'
+    },
+
+    // ---- NEW COLORS TO TRY (fresh accents that pair effortlessly with her neutral base!) ----
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 74,
+      title: 'Масляно-жёлтый (butter yellow) кардиган или топ',
+      category: 'top',
+      color_hex: '#F3E3A6',
+      hints: ['шоколад', 'бомбер', 'голуб', 'джинс'],
+      lookVibe: 'самый нежный тренд сезона — масляно-жёлтый с шоколадным и голубым денимом выглядит просто вау',
+      why_fits_you: 'В твоём шкафу вообще нет тёплого сливочно-жёлтого оттенка, а к твоему шоколадному бомберу и светлым джинсам он подходит идеально.',
+      q: 'women butter yellow soft knit cardigan top'
+    },
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 70,
+      title: 'Шалфейно-матча мягкий кардиган или свитер',
+      category: 'outerwear',
+      color_hex: '#97AE94',
+      hints: ['молоч', 'крем', 'бежев', 'джинс'],
+      lookVibe: 'свежий спокойный акцент на весну и прохладные пары — идеально к молочному и дениму',
+      why_fits_you: 'Мягкий шалфейный зелёный — цвет твоей эстетики, при этом в верхней одежде у тебя его ещё нет.',
+      q: 'women sage green soft knit cardigan'
+    },
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 66,
+      title: 'Небесно-голубая рубашка в тонкую полоску',
+      category: 'top',
+      color_hex: '#B7D0E8',
+      hints: ['сер', 'пиджак', 'джинс', 'кеды'],
+      lookVibe: 'чистый «old money / парижский кэжуал» под твой серый пиджак или просто поверх белой майки',
+      why_fits_you: 'Полосатая голубая рубашка даёт свежий светлый акцент без крикливости — круто и в универ, и в кафе.',
+      q: 'women light blue striped oversized poplin shirt'
+    },
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 64,
+      title: 'Винно-бордовый топ с открытыми плечами',
+      category: 'top',
+      color_hex: '#6A1F29',
+      hints: ['чёрн', 'джинс', 'бордов', 'слингбэк'],
+      lookVibe: 'эффектный вечерний образ на свидание в тон твоей бордовой сумке-полумесяцу',
+      why_fits_you: 'Глубокий винный цвет — один из самых красивых акцентов для твоего чёрно-денимного шкафа.',
+      q: 'women burgundy off shoulder draped top'
+    },
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 60,
+      title: 'Леопардовые балетки или мини-сумка (принт-акцент)',
+      category: 'shoes',
+      color_hex: '#B07B4F',
+      hints: ['чёрн', 'красн', 'шоколад', 'джинс'],
+      lookVibe: 'леопард сейчас работает как базовый нейтрал — моментально оживляет любой чёрный или деним-лук',
+      why_fits_you: 'Почти весь твой шкаф однотонный — один аккуратный леопардовый акцент на ногах или в руках даёт +100 к стилю.',
+      q: 'women leopard print ballet flats mary jane'
+    },
+    {
+      need: true,
+      kind: 'color',
+      badge: '🎨 Новый цвет',
+      priority: 56,
+      title: 'Сливовый / пыльно-розовый сатиновый топ',
+      category: 'top',
+      color_hex: '#8B5F74',
+      hints: ['пиджак', 'чёрн', 'сер', 'джинс'],
+      lookVibe: 'мягкий женственный контраст под твой чёрный или молочный пиджак',
+      why_fits_you: 'Сложный пыльный сливовый цвет делает базовый пиджак + джинсы в разы интереснее.',
+      q: 'women plum mauve satin camisole cowl neck top'
+    },
+
+    // ---- CURRENT HOT TRENDS THAT FIT HER ACTUAL WARDROBE ----
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 79,
+      title: 'Замшевая куртка-бомбер или жакет (кэмел / шоколад)',
+      category: 'outerwear',
+      color_hex: '#8C6244',
+      hints: ['джинс', 'молоч', 'кеды', 'кроссов'],
+      lookVibe: 'главный хит Pinterest сейчас — тёплая фактура замши делает даже базовые джинсы и футболку люксом',
+      why_fits_you: 'Замшевая куртка мягче кожанки и идеально дружит с твоими бежевыми NB 530, Converse 70 и вельветовой сумкой.',
+      q: 'women brown camel faux suede bomber jacket'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 75,
+      title: 'Костюмный жилет на пуговицах (молочный / графит)',
+      category: 'top',
+      color_hex: '#DFD6C7',
+      hints: ['джинс', 'пиджак', 'слингбэк', 'кеды'],
+      lookVibe: 'в израильскую жару носишь соло с широкими джинсами, а в прохладу — поверх футболки или под пиджак',
+      why_fits_you: 'Мега-ходовая вещь для климата Израиля: выглядит дороже обычной майки, а по комфорту такая же лёгкая.',
+      q: 'women tailored waistcoat vest top cream grey'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 73,
+      title: 'Ретро-кроссовки Adidas Samba / Spezial (бордовые или замша)',
+      category: 'shoes',
+      color_hex: '#6B242B',
+      hints: ['джинс', 'бомбер', 'кардиган', 'свитшот'],
+      lookVibe: 'тонкая подошва и винтажный силуэт — супер под твои широкие джинсы-баллоны и бойфренды',
+      why_fits_you: 'У тебя уже есть объёмные NB 530 и высокие кеды, а аккуратные низкие замшевые ретро-кроссовки дают совсем другой силуэт.',
+      q: 'women adidas gazelle spezial burgundy brown suede'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 71,
+      title: 'Мягкая замшевая сумка-хобо (шоколад / тауп)',
+      category: 'bag',
+      color_hex: '#7A543E',
+      hints: ['полупальто', 'пиджак', 'джинс', 'свитер'],
+      lookVibe: 'расслабленный дорогой образ на пары и в кафе — и мягкая, и вместительная под iPad',
+      why_fits_you: 'Сумки из мягкой замши сейчас везде на Pinterest и круто разбавляют гладкую кожу.',
+      q: 'women brown suede slouchy hobo tote bag large'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 69,
+      title: 'Льняные широкие брюки на жару (молочные / песочные)',
+      category: 'bottom',
+      color_hex: '#EAE0CE',
+      hints: ['майк', 'топ', 'шоколад', 'кеды'],
+      lookVibe: 'спасение в израильские +32°: продуваются лучше шорт, а выглядят как отпуск на юге Италии',
+      why_fits_you: 'На жару у тебя пока только шорты и платья — лёгкие льняные брюки идеально с твоими шоколадными и чёрными топами.',
+      q: 'women wide leg linen trousers cream beige summer'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 67,
+      title: 'Джинсовая миди/макси-юбка с разрезом спереди',
+      category: 'bottom',
+      color_hex: '#6C8AB0',
+      hints: ['лонгслив', 'кардиган', 'ботильон', 'кеды'],
+      lookVibe: 'удобна как джинсы, а силуэт женственный — и с ботильонами, и с белыми кедами',
+      why_fits_you: 'Самая носибельная юбка на каждый день в универ — не мнётся и дружит со всеми твоими 34 верхами.',
+      q: 'women denim midi maxi skirt front slit'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 65,
+      title: 'Высокие кожаные сапоги до колена (чёрные / шоколад)',
+      category: 'shoes',
+      color_hex: '#221E1E',
+      hints: ['плать', 'полупальто', 'пиджак', 'мини'],
+      lookVibe: 'роскошный зимний образ с твоим розовым мини-платьем, чёрным платьем в рубчик или поверх лосин',
+      why_fits_you: 'С высокими сапогами короткие платья и юбки спокойно носятся даже в прохладную израильскую зиму.',
+      q: 'women knee high leather boots block heel black brown'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 63,
+      title: 'Белая хлопковая/кружевная блузка boho с объёмными рукавами',
+      category: 'top',
+      color_hex: '#F9F6F0',
+      hints: ['джинс', 'бомбер', 'ботильон', 'вельвет'],
+      lookVibe: 'нежный контраст романтичной блузки + широких джинсов + кожаного бомбера',
+      why_fits_you: 'Добавит мягкой романтики к твоим строгим пиджакам и широким джинсам.',
+      q: 'women white cotton lace trim boho blouse'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 61,
+      title: 'Костюмная мини-юбка в складку (графит / чёрная)',
+      category: 'bottom',
+      color_hex: '#4A4B50',
+      hints: ['пиджак', 'лонгслив', 'ботильон', 'кардиган'],
+      lookVibe: 'дерзкий преппи-образ с твоим серым/чёрным пиджаком, гольфами и ботильонами',
+      why_fits_you: 'Супер ходовой силуэт для кафе и выхода, шикарно балансирует твои свободные пиджаки и кардиганы.',
+      q: 'women grey black pleated tailored mini skirt'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 59,
+      title: 'Трикотажное платье-макси с открытой спиной (шоколад / молочное)',
+      category: 'dress',
+      color_hex: '#593D30',
+      hints: ['полупальто', 'пиджак', 'ботильон', 'слингбэк'],
+      lookVibe: 'готовый уютный образ на прохладное свидание за 5 секунд — просто накинула полупальто и пошла',
+      why_fits_you: 'Большинство твоих платьев летние тонкие, а уютное длинное трикотажное платье идеально на осенне-зимние вечера.',
+      q: 'women knitted maxi dress open back brown cream'
+    },
+    {
+      need: true,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 57,
+      title: 'Длинное прямое шерстяное пальто (графит / кэмел)',
+      category: 'outerwear',
+      color_hex: '#B89B7A',
+      hints: ['джинс', 'свитер', 'шарф', 'кроссов'],
+      lookVibe: 'делает даже спортивный свитшот с кроссовками похожим на обложку журнала',
+      why_fits_you: 'Сейчас у тебя укороченные бомбер и полупальто — длинное пальто вытягивает силуэт и греет ноги в ветер.',
+      q: 'women long tailored wool blend coat camel grey'
+    },
+
+    // ---- STYLE DETAILS & FINISHING TOUCHES (FOR COLLAGES & DAILY VIBES!) ----
+    {
+      need: true,
+      kind: 'detail',
+      badge: '💍 Деталь',
+      priority: 74,
+      title: 'Шёлковый платок-косынка (на шею или ручку сумки)',
+      category: 'accessory',
+      color_hex: '#8C3B42',
+      hints: ['тоут', 'пиджак', 'джинс', 'рубашк'],
+      lookVibe: 'повяжи на ручку кофейного или серого тоута — сразу парижский Pinterest-вайб',
+      why_fits_you: 'Стоит копейки, а мгновенно обновляет и сумки, и базовые белые/чёрные футболки.',
+      q: 'women silk square neck scarf burgundy beige'
+    },
+    {
+      need: true,
+      kind: 'detail',
+      badge: '💍 Деталь',
+      priority: 70,
+      title: 'Солнцезащитные очки в узкой овальной оправе (чёрные / черепаховые)',
+      category: 'accessory',
+      color_hex: '#2A221E',
+      hints: ['пиджак', 'бомбер', 'джинс', 'майк'],
+      lookVibe: 'незаменимая база под израильское солнце — делает крутым вообще любой образ',
+      why_fits_you: 'В Израиле солнце 300 дней в году, а черепаховая или чёрная оправа впишется в 100% твоих луков.',
+      q: 'women oval tortoiseshell black minimalist sunglasses'
+    },
+    {
+      need: true,
+      kind: 'detail',
+      badge: '💍 Деталь',
+      priority: 66,
+      title: 'Крупные серьги-капли + тонкая многослойная цепочка',
+      category: 'accessory',
+      color_hex: '#D4B06A',
+      hints: ['плать', 'лонгслив', 'пиджак', 'кардиган'],
+      lookVibe: 'подсвечивает лицо и зону декольте в гладких лонгсливах и чёрных платьях',
+      why_fits_you: 'У тебя много красивой минималистичной базы — именно украшения превращают «просто кофту» в готовый стиль.',
+      q: 'women chunky gold teardrop hoop earrings layered necklace'
+    },
+    {
+      need: true,
+      kind: 'detail',
+      badge: '💍 Деталь',
+      priority: 62,
+      title: 'Высокие носки в рубчик (молочные / бордовые / полосатые)',
+      category: 'accessory',
+      color_hex: '#EFE8DC',
+      hints: ['кроссов', 'кеды', 'лосин', 'шорт'],
+      lookVibe: 'чуть выглядывают из NB 530 или лоферов — та самая микро-деталь из Pinterest-коллажей',
+      why_fits_you: 'Супер с твоими спортивными лосинами, NB 530, кедами и будущими лоферами.',
+      q: 'women ribbed crew socks cream burgundy striped'
+    },
+    {
+      need: true,
+      kind: 'detail',
+      badge: '💍 Деталь',
+      priority: 58,
+      title: 'Бейсболка в винтажном хлопке (бордовая / бежевая / тёмно-синяя)',
+      category: 'accessory',
+      color_hex: '#313C59',
+      hints: ['свитшот', 'зипк', 'кроссов', 'джинс'],
+      lookVibe: 'идеально для «По делам» и солнечных дней в универе, когда лень укладывать волосы',
+      why_fits_you: 'Мгновенно добавляет расслабленный street-style к твоим зипкам, свитшоту и NB 530.',
+      q: 'women washed cotton baseball cap navy beige burgundy'
     }
   ];
 
-  const activeGaps = realGaps.filter((g) => g.need).sort((a, b) => b.priority - a.priority);
-  const pageSize = 5;
-  const sliceStart = activeGaps.length > pageSize ? gapsOffset % activeGaps.length : 0;
-  const page = [];
-  for (let i = 0; i < Math.min(pageSize, activeGaps.length); i++) {
-    page.push(activeGaps[(sliceStart + i) % activeGaps.length]);
+  // Tag all original gaps cleanly with kind='gap'
+  realGaps.forEach((g) => {
+    if (!g.kind) g.kind = 'gap';
+    if (!g.badge) g.badge = '🎯 Пробел';
+  });
+
+  const filterKind = state.ideasFilter || 'all';
+  let activePool = realGaps.filter((g) => g.need && (filterKind === 'all' || g.kind === filterKind));
+
+  // For 'all', interleave gaps + new colors + trends + details so EVERY batch feels fresh and diverse!
+  if (filterKind === 'all') {
+    const byKind = {
+      gap: activePool.filter((g) => g.kind === 'gap').sort((a, b) => b.priority - a.priority),
+      trend: activePool.filter((g) => g.kind === 'trend').sort((a, b) => b.priority - a.priority),
+      color: activePool.filter((g) => g.kind === 'color').sort((a, b) => b.priority - a.priority),
+      detail: activePool.filter((g) => g.kind === 'detail').sort((a, b) => b.priority - a.priority)
+    };
+    const interleaved = [];
+    const maxLen = Math.max(byKind.gap.length, byKind.trend.length, byKind.color.length, byKind.detail.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (byKind.gap[i]) interleaved.push(byKind.gap[i]);
+      if (byKind.trend[i]) interleaved.push(byKind.trend[i]);
+      if (byKind.color[i]) interleaved.push(byKind.color[i]);
+      if (byKind.detail[i]) interleaved.push(byKind.detail[i]);
+    }
+    activePool = interleaved;
+  } else {
+    activePool.sort((a, b) => b.priority - a.priority);
   }
-  gapsOffset += pageSize;
 
-  state.ideasSummary = activeGaps.length
-    ? `Проверила все ${items.length} вещей в твоём шкафу — нашла ${activeGaps.length} реальных пробелов (показываю ${page.length} главных, нажми кнопку ещё раз, чтобы увидеть остальные):`
-    : `У тебя закрыты вообще все базовые позиции (${items.length} вещей) — можно искать точечные хотелки во вкладке «Найти вещь»!`;
+  const pageSize = 5;
+  const sliceStart = activePool.length > pageSize ? gapsOffset % activePool.length : 0;
+  const page = [];
+  for (let i = 0; i < Math.min(pageSize, activePool.length); i++) {
+    page.push(activePool[(sliceStart + i) % activePool.length]);
+  }
+  gapsOffset = (sliceStart + pageSize) % Math.max(1, activePool.length);
 
-  state.ideasResults = page.map((g) => ({
+  const filterNames = {
+    all: 'все категории (пробелы + новые цвета + тренды + детали)',
+    gap: 'реальные пробелы в шкафу',
+    color: 'новые цвета-акценты',
+    trend: 'ходовые тренды под твой стиль',
+    detail: 'стильные детали и аксессуары'
+  };
+
+  state.ideasSummary = activePool.length
+    ? `Нашла ${activePool.length} идей в разделе «${filterNames[filterKind]}» — листай по кругу кнопкой ниже, к каждой сразу собран примерный лук с твоими вещами:`
+    : `В этом разделе всё уже есть в твоём шкафу — переключи на «Новые цвета» или «Тренды» ✨`;
+
+  state.ideasResults = page.map((g, idx) => ({
     title: g.title,
     category: g.category,
     color_hex: g.color_hex,
+    badge: g.badge,
+    hints: g.hints || [],
+    lookVibe: g.lookVibe || '',
+    remixSeed: idx,
     why_fits_you: g.why_fits_you,
-    pairs_with_ids: g.pairs_with_ids,
+    pairs_with_ids: buildGapPreviewOutfit(g.category, g.hints || [], idx),
     asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(g.q)}`,
     google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(g.q + ' zara mango')}`,
     pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(g.q + ' outfit')}`,
-    search_tags: ['реальный пробел']
+    search_tags: [g.badge || 'идея']
   }));
 
   renderIdeas();
 }
+
+$('ideas-filter-chips')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-ideas-filter]');
+  if (!btn) return;
+  state.ideasFilter = btn.dataset.ideasFilter;
+  gapsOffset = 0;
+  document.querySelectorAll('#ideas-filter-chips [data-ideas-filter]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.ideasFilter === state.ideasFilter)
+  );
+  runShopIdeas('capsule_gaps');
+});
 
 $('run-gaps-btn').addEventListener('click', () => runShopIdeas('capsule_gaps'));
 $('run-search-btn').addEventListener('click', () => {
@@ -2912,7 +3410,7 @@ function renderIdeaCardHtml(idea, idx, isWishlist = false) {
           <span class="color-dot-lg" style="background:${esc(idea.color_hex || '#D8C7BC')}"></span>
           <div>
             <h4 class="idea-title">${esc(idea.title)}</h4>
-            <span class="muted-xs">${esc(CAT_LABELS[idea.category] || 'Идея')}</span>
+            <span class="muted-xs">${idea.badge ? `${esc(idea.badge)} · ` : ''}${esc(CAT_LABELS[idea.category] || 'Идея')}</span>
           </div>
         </div>
         ${
@@ -2924,12 +3422,31 @@ function renderIdeaCardHtml(idea, idx, isWishlist = false) {
       ${idea.why_fits_you ? `<p class="idea-why">${esc(idea.why_fits_you)}</p>` : ''}
       ${
         pairs.length
-          ? `<div class="pair-strip">
-              <span class="pair-strip-lbl">Подойдёт к:</span>
-              ${pairs
-                .slice(0, 4)
-                .map((p) => `<img class="pair-mini-thumb" src="${esc(getItemImg(p))}" alt="${esc(p.name)}" title="${esc(p.name)}" />`)
-                .join('')}
+          ? `<div class="gap-look-box">
+              <div class="gap-look-head">
+                <span>✨ Примерный образ с твоими вещами</span>
+                ${!isWishlist ? `<button type="button" class="gap-remix-btn" data-remix-idea="${idx}">🔄 Другой лук</button>` : ''}
+              </div>
+              <div class="gap-look-grid">
+                ${pairs
+                  .slice(0, 3)
+                  .map(
+                    (p) => `
+                  <div class="gap-look-tile" data-idea-open-item="${esc(p.id)}" title="${esc(p.name)}">
+                    <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" loading="lazy" />
+                    <span class="gap-tile-lbl">${esc(p.name)}</span>
+                  </div>`
+                  )
+                  .join('')}
+                <div class="gap-look-tile ghost" title="Не хватает: ${esc(idea.title)}">
+                  <img src="${esc(makeGapGhostSvg(idea.title, idea.category, idea.color_hex))}" alt="${esc(idea.title)}" />
+                  <span class="gap-ghost-badge">＋ Не хватает</span>
+                  <span class="gap-tile-lbl">${esc(idea.title)}</span>
+                </div>
+              </div>
+              <p class="gap-look-caption">
+                Вот как это соберётся: ${pairs.slice(0, 3).map((p) => esc(p.name)).join(' + ')} + <b>${esc(idea.title)}</b>${idea.lookVibe ? ` — ${esc(idea.lookVibe)}.` : '.'}
+              </p>
             </div>`
           : ''
       }
@@ -2954,7 +3471,11 @@ function renderIdeas() {
     listEl.innerHTML = '';
     return;
   }
-  listEl.innerHTML = state.ideasResults.map((x, idx) => renderIdeaCardHtml(x, idx, false)).join('');
+  listEl.innerHTML =
+    state.ideasResults.map((x, idx) => renderIdeaCardHtml(x, idx, false)).join('') +
+    (state.ideasMode === 'capsule_gaps'
+      ? `<button type="button" class="btn btn-soft btn-md full-w" id="ideas-more-btn">🔄 Показать ещё идеи (по кругу)</button>`
+      : '');
 }
 
 function renderWishlist() {
@@ -2985,6 +3506,28 @@ async function persistWishlist(nextWishlist) {
 }
 
 $('ideas-list').addEventListener('click', (e) => {
+  if (e.target.closest('#ideas-more-btn')) {
+    runShopIdeas('capsule_gaps');
+    $('ideas-summary')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  const remixBtn = e.target.closest('[data-remix-idea]');
+  if (remixBtn) {
+    const idea = state.ideasResults[Number(remixBtn.dataset.remixIdea)];
+    if (!idea) return;
+    idea.remixSeed = (idea.remixSeed || 0) + 1;
+    idea.pairs_with_ids = buildGapPreviewOutfit(idea.category, idea.hints || [], idea.remixSeed);
+    renderIdeas();
+    return;
+  }
+
+  const openIt = e.target.closest('[data-idea-open-item]');
+  if (openIt) {
+    openItemDetail(openIt.dataset.ideaOpenItem);
+    return;
+  }
+
   const btn = e.target.closest('[data-toggle-wish]');
   if (!btn) return;
   const idea = state.ideasResults[Number(btn.dataset.toggleWish)];

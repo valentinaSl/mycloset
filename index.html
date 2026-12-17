@@ -258,8 +258,15 @@
           </div>
 
           <div id="ideas-gaps-box" class="ideas-box">
-            <p class="muted-sm">ИИ посмотрит на цвета и фасоны в твоём шкафу и подскажет 4–5 вещей, которые откроют максимум новых сочетаний.</p>
-            <button type="button" id="run-gaps-btn" class="btn btn-primary btn-md">✨ Разобрать пробелы в шкафу</button>
+            <p class="muted-sm">Подбирает реальные пробелы, новые цвета-акценты и ходовые тренды под твой шкаф — и сразу рисует примерный образ с твоими вещами.</p>
+            <div class="chip-scroll" id="ideas-filter-chips" style="margin-bottom:10px">
+              <button type="button" class="mini-chip active" data-ideas-filter="all">✨ Все идеи</button>
+              <button type="button" class="mini-chip" data-ideas-filter="gap">🎯 Пробелы</button>
+              <button type="button" class="mini-chip" data-ideas-filter="color">🎨 Новые цвета</button>
+              <button type="button" class="mini-chip" data-ideas-filter="trend">🔥 Тренды</button>
+              <button type="button" class="mini-chip" data-ideas-filter="detail">💍 Детали</button>
+            </div>
+            <button type="button" id="run-gaps-btn" class="btn btn-primary btn-md full-w">✨ Показать идеи и образы</button>
           </div>
 
           <div id="ideas-search-box" class="ideas-box hidden">
