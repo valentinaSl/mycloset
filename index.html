@@ -180,10 +180,12 @@
             <div class="chip-scroll sub-chips" id="closet-subfilters">
               <button type="button" class="mini-chip active" data-sub="all">Все</button>
               <button type="button" class="mini-chip" data-sub="clean">Только чистые</button>
+              <button type="button" class="mini-chip" data-sub="polish">✨ На ретушь</button>
               <button type="button" class="mini-chip" data-sub="fav">⭐ Любимые</button>
               <button type="button" class="mini-chip" data-sub="warm">❄️ Тёплое</button>
               <button type="button" class="mini-chip" data-sub="light">☀️ Лёгкое</button>
             </div>
+            <div id="polish-queue-bar" class="polish-queue-bar hidden"></div>
           </div>
 
           <div id="closet-grid" class="closet-grid"></div>
@@ -288,7 +290,7 @@
 
         <!-- Step A: Choose photo source -->
         <div id="add-step-pick" class="add-pick-step">
-          <p class="muted-sm">Просто сфоткай вещь — я сама уберу фон, причешу свет и заполню карточку за тебя.</p>
+          <p class="muted-sm">Просто сфоткай вещь и кинь в очередь — никаких анкет. Когда скажешь мне «отполируй шкаф», я сама определю название, категорию, температуру, уберу вешалку и разглажу складки ✨</p>
           <div class="pick-actions">
             <button type="button" id="btn-take-photo" class="pick-big-btn primary">
               <span class="pick-ic">📷</span>
@@ -301,7 +303,7 @@
               <span>Выбрать фото</span>
             </button>
           </div>
-          <p class="micro-tip">Лайфхак: клади вещь на кровать или пол при дневном свете — даже если фон бардачный, я сделаю из этого чистый каталог ✨</p>
+          <p class="micro-tip">Лайфхак: можно закинуть сразу 10–20 вещей подряд за пару минут, а потом одним словом «отполируй шкаф» сделать из них идеальный каталог ✨</p>
         </div>
 
         <!-- Step B: Processing & Quick Review -->
@@ -310,26 +312,26 @@
             <img id="review-photo-img" alt="Предпросмотр" class="review-photo-img" />
             <div id="photo-processing-overlay" class="photo-overlay hidden">
               <div class="spinner"></div>
-              <span id="photo-processing-text">Превращаю фото в каталог...</span>
+              <span id="photo-processing-text">Готовлю фото...</span>
             </div>
-            <div class="photo-mode-bar" id="photo-mode-bar">
-              <button type="button" class="photo-mode-btn active" data-pmode="studio">✨ Каталог</button>
-              <button type="button" class="photo-mode-btn" data-pmode="cutout">✂️ Вырезка</button>
-              <button type="button" class="photo-mode-btn" data-pmode="original">📷 Оригинал</button>
+            <div class="photo-mode-bar two-modes" id="photo-mode-bar">
+              <button type="button" class="photo-mode-btn active" data-pmode="original">📷 Оригинал</button>
+              <button type="button" class="photo-mode-btn" data-pmode="cutout">✂️ Быстрая вырезка</button>
             </div>
           </div>
+          <div class="polish-hint-pill">🪄 Встанет в очередь: я сама дам название, категорию, температуру и сделаю студийное фото без вешалки и складок</div>
 
           <div id="ai-analyze-status" class="inline-status hidden">
             <div class="spinner-sm"></div>
-            <span>ИИ разбирает цвет, стиль и сезон...</span>
+            <span>Готовлю карточку...</span>
           </div>
 
           <div id="review-summary-card" class="review-summary-card">
             <div class="review-title-row">
               <span id="rev-color-dot" class="color-dot-lg"></span>
               <div class="review-title-text">
-                <strong id="rev-name">Новая вещь</strong>
-                <span id="rev-meta" class="muted-xs">Определяю...</span>
+                <strong id="rev-name">В очереди на разбор</strong>
+                <span id="rev-meta" class="muted-xs">Название, категория и температура заполнятся автоматически при полировке</span>
               </div>
             </div>
             <div id="rev-tags" class="tag-list"></div>
@@ -344,7 +346,7 @@
 
           <!-- Collapsed optional manual tweak -->
           <details class="tweak-details" id="rev-tweak-details">
-            <summary>Подправить вручную (если ИИ ошибся)</summary>
+            <summary>Подписать вручную (необязательно)</summary>
             <div class="tweak-form">
               <label class="field-label">
                 <span>Название</span>
@@ -383,7 +385,7 @@
 
           <div class="sheet-footer-actions">
             <button type="button" id="btn-retake-photo" class="btn btn-soft">Другое фото</button>
-            <button type="button" id="btn-save-item" class="btn btn-primary flex-1">Положить в шкаф ✨</button>
+            <button type="button" id="btn-save-item" class="btn btn-primary flex-1">В очередь на разбор ✨</button>
           </div>
         </div>
       </div>

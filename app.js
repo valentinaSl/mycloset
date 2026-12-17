@@ -105,7 +105,7 @@ function showToast(msg, ms = 2600) {
 }
 
 function getItemImg(item) {
-  return state.imageUrls[item?.image_path] || '';
+  return item?.polished_image_data || state.imageUrls[item?.image_path] || '';
 }
 
 function formatDaysAgo(iso) {
@@ -720,9 +720,22 @@ function renderCloset() {
     list = list.filter((i) => i.category === state.closetCat);
   }
   if (state.closetSub === 'clean') list = list.filter((i) => !i.in_laundry);
+  if (state.closetSub === 'polish') list = list.filter((i) => i.needs_polish);
   if (state.closetSub === 'fav') list = list.filter((i) => i.favorite);
   if (state.closetSub === 'warm') list = list.filter((i) => (i.warmth || 2) >= 3);
   if (state.closetSub === 'light') list = list.filter((i) => (i.warmth || 2) <= 2);
+
+  // Queue banner in Closet
+  const qBar = $('polish-queue-bar');
+  if (qBar) {
+    const qCount = state.items.filter((i) => i.needs_polish).length;
+    if (qCount > 0) {
+      qBar.innerHTML = `<span>🪄 В очереди на разбор и ретушь: <b>${qCount}</b> шт.</span><span class="muted-xs">Скажи агенту «отполируй шкаф»</span>`;
+      qBar.classList.remove('hidden');
+    } else {
+      qBar.classList.add('hidden');
+    }
+  }
 
   if (state.closetQuery) {
     const q = state.closetQuery;
@@ -769,7 +782,13 @@ function renderCloset() {
             <button type="button" class="card-laundry-btn ${it.in_laundry ? 'active' : ''}"
               data-toggle-laundry="${esc(it.id)}"
               title="${it.in_laundry ? 'Вернуть из стирки' : 'Отправить в стирку'}">🧺</button>
-            ${it.in_laundry ? `<span class="laundry-ribbon">В стирке</span>` : ''}
+            ${
+              it.in_laundry
+                ? `<span class="laundry-ribbon">В стирке</span>`
+                : it.needs_polish
+                ? `<span class="polish-ribbon">🪄 В очереди</span>`
+                : ''
+            }
           </div>
           <div class="item-card-body">
             <div class="item-card-name">${it.favorite ? '⭐ ' : ''}${esc(it.name)}</div>
@@ -1100,9 +1119,7 @@ function setPhotoPreviewMode(mode) {
     b.classList.toggle('active', b.dataset.pmode === mode)
   );
   const blob =
-    mode === 'studio'
-      ? state.draft.studioBlob || state.draft.cutoutBlob || state.draft.originalBlob
-      : mode === 'cutout'
+    mode === 'cutout'
       ? state.draft.cutoutBlob || state.draft.originalBlob
       : state.draft.originalBlob;
 
@@ -1119,7 +1136,7 @@ $('photo-mode-bar').addEventListener('click', async (e) => {
   if (mode === 'cutout' && !state.draft.cutoutBlob) {
     $('photo-processing-overlay').classList.remove('hidden');
     $('photo-processing-text').textContent = 'Вырезаю фон на устройстве...';
-    state.draft.cutoutBlob = await localCutoutStudio(state.draft.originalBlob, (txt) => {
+    state.draft.cutoutBlob = await localCutoutStudio(state.draft.rawCompressed.blob, (txt) => {
       $('photo-processing-text').textContent = txt;
     });
     $('photo-processing-overlay').classList.add('hidden');
@@ -1204,104 +1221,46 @@ async function startPhotoPipeline(file) {
   $('add-step-pick').classList.add('hidden');
   $('add-step-review').classList.remove('hidden');
   $('photo-processing-overlay').classList.remove('hidden');
-  $('photo-processing-text').textContent = 'Сжимаю и готовлю фото...';
+  $('photo-processing-text').textContent = 'Готовлю фото для очереди...';
+  $('ai-analyze-status').classList.add('hidden');
   $('btn-save-item').disabled = true;
 
   try {
-    const compressed = await compressPhoto(file, 1024, 0.86);
+    const compressed = await compressPhoto(file, 960, 0.85);
     const polishedOriginal = await softPolishOriginal(compressed.blob);
 
     state.draft = {
       originalBlob: polishedOriginal,
       rawCompressed: compressed,
-      studioBlob: null,
+      rawForPolish: compressed.base64,
       cutoutBlob: null,
       activePhotoMode: 'original',
       previewUrl: null,
       meta: {
-        name: 'Новая вещь',
+        name: 'В очереди на разбор',
         category: 'top',
-        subcategory: '',
-        colors: ['базовый'],
-        color_hex: '#D8C7BC',
-        styles: ['кэжуал'],
-        seasons: ['весна', 'осень'],
+        subcategory: 'ждёт разбора',
+        colors: [],
+        color_hex: '#C88288',
+        styles: [],
+        seasons: [],
         warmth: 2,
         occasions: ['универ', 'прогулка'],
         comfort: 4,
-        fit: 'прямой',
+        fit: '',
         notes: '',
         quick_question: null
       }
     };
 
     setPhotoPreviewMode('original');
-
-    if (state.hasAiKey) {
-      $('ai-analyze-status').classList.remove('hidden');
-      $('photo-processing-text').textContent = 'Делаю студийное фото как в каталоге...';
-
-      // Run AI recognition and AI studio catalog photo in parallel
-      const analyzePromise = analyzeItemAI(compressed.base64, compressed.mimeType)
-        .then((res) => {
-          if (res?.ok && res.item) {
-            state.draft.meta = res.item;
-            renderDraftSummary();
-          } else if (res?.code === 'NO_API_KEY') {
-            state.hasAiKey = false;
-            renderAiStatus();
-          }
-        })
-        .catch((err) => console.warn('Analyze failed:', err))
-        .finally(() => {
-          $('ai-analyze-status').classList.add('hidden');
-        });
-
-      const studioPromise = studioPhotoAI(compressed.base64, compressed.mimeType, 'clothing item')
-        .then(async (res) => {
-          if (res?.ok && res.image_base64) {
-            const rawStudioBlob = base64ToBlob(res.image_base64, res.mime_type || 'image/png');
-            state.draft.studioBlob = await frameCatalogPhoto(rawStudioBlob, false);
-            setPhotoPreviewMode('studio');
-          } else {
-            // Automatic fallback: local background removal + studio light!
-            state.draft.cutoutBlob = await localCutoutStudio(compressed.blob, (txt) => {
-              $('photo-processing-text').textContent = txt;
-            });
-            state.draft.studioBlob = state.draft.cutoutBlob;
-            setPhotoPreviewMode('cutout');
-          }
-        })
-        .catch(async () => {
-          state.draft.cutoutBlob = await localCutoutStudio(compressed.blob, (txt) => {
-            $('photo-processing-text').textContent = txt;
-          });
-          state.draft.studioBlob = state.draft.cutoutBlob;
-          setPhotoPreviewMode('cutout');
-        })
-        .finally(() => {
-          $('photo-processing-overlay').classList.add('hidden');
-        });
-
-      await Promise.all([analyzePromise, studioPromise]);
-    } else {
-      // No Gemini key yet -> automatically run local background removal + studio polish!
-      $('ai-analyze-status').classList.add('hidden');
-      state.draft.cutoutBlob = await localCutoutStudio(compressed.blob, (txt) => {
-        $('photo-processing-text').textContent = txt;
-      });
-      state.draft.studioBlob = state.draft.cutoutBlob;
-      $('photo-processing-overlay').classList.add('hidden');
-      setPhotoPreviewMode('cutout');
-      renderDraftSummary();
-      $('rev-tweak-details').open = true;
-    }
-
+    $('photo-processing-overlay').classList.add('hidden');
+    $('rev-tweak-details').open = false;
     renderDraftSummary();
+    $('rev-meta').textContent = 'Я сама дам название, категорию, температуру и уберу вешалку';
     $('btn-save-item').disabled = false;
   } catch (err) {
     $('photo-processing-overlay').classList.add('hidden');
-    $('ai-analyze-status').classList.add('hidden');
     showToast('Ошибка обработки фото: ' + (err.message || 'попробуй ещё раз'), 3500);
     openAddModal();
   }
@@ -1311,25 +1270,55 @@ $('btn-save-item').addEventListener('click', async () => {
   if (!state.draft || !state.user) return;
   const btn = $('btn-save-item');
   btn.disabled = true;
-  btn.textContent = 'Сохраняю в шкаф...';
+  btn.textContent = 'Сохраняю в очередь...';
 
   try {
     const mode = state.draft.activePhotoMode;
     const chosenBlob =
-      mode === 'studio'
-        ? state.draft.studioBlob || state.draft.cutoutBlob || state.draft.originalBlob
-        : mode === 'cutout'
+      mode === 'cutout'
         ? state.draft.cutoutBlob || state.draft.originalBlob
         : state.draft.originalBlob;
 
     const itemId = crypto.randomUUID();
+    const m = state.draft.meta;
+    const finalName = m.name || 'В очереди на разбор';
+
+    if (state.isDemo) {
+      const demoItem = {
+        id: itemId,
+        user_id: 'demo-user',
+        name: finalName,
+        category: m.category || 'top',
+        subcategory: m.subcategory || '',
+        colors: m.colors || [],
+        color_hex: m.color_hex || '#D8C7BC',
+        styles: m.styles || [],
+        seasons: m.seasons || [],
+        warmth: Number(m.warmth) || 2,
+        occasions: m.occasions || [],
+        comfort: Number(m.comfort) || 4,
+        fit: m.fit || '',
+        notes: m.notes || '',
+        image_path: itemId,
+        needs_polish: true,
+        in_laundry: false,
+        favorite: false,
+        wear_count: 0
+      };
+      state.imageUrls[itemId] = URL.createObjectURL(chosenBlob);
+      state.items.unshift(demoItem);
+      renderAll();
+      closeModal('add-modal');
+      showToast('🪄 Вещь в очереди на разбор и ретушь (демо)');
+      return;
+    }
+
     const imagePath = await uploadItemImage(state.user.id, itemId, chosenBlob);
 
-    const m = state.draft.meta;
     const created = await createItem({
       id: itemId,
       user_id: state.user.id,
-      name: m.name || 'Новая вещь',
+      name: finalName,
       category: m.category || 'top',
       subcategory: m.subcategory || '',
       colors: m.colors || [],
@@ -1341,7 +1330,9 @@ $('btn-save-item').addEventListener('click', async () => {
       comfort: Number(m.comfort) || 4,
       fit: m.fit || '',
       notes: m.notes || '',
-      image_path: imagePath
+      image_path: imagePath,
+      needs_polish: true,
+      raw_photo_b64: state.draft.rawForPolish || null
     });
 
     // Immediate local object URL so UI updates without extra delay
@@ -1349,12 +1340,12 @@ $('btn-save-item').addEventListener('click', async () => {
     state.items.unshift(created);
     renderAll();
     closeModal('add-modal');
-    showToast(`✨ «${created.name}» уже в шкафу!`);
+    showToast('🪄 В очереди на разбор и ретушь! Можно фоткать следующую');
   } catch (err) {
     showToast('Не удалось сохранить: ' + (err.message || 'ошибка'), 4000);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Положить в шкаф ✨';
+    btn.textContent = 'В очередь на разбор ✨';
   }
 });
 
@@ -1380,7 +1371,7 @@ function openItemDetail(itemId) {
       ${tags.map((x) => `<span class="soft-tag ${x.cls}">${esc(x.t)}</span>`).join('')}
     </div>
     ${it.notes ? `<p class="muted-sm">💡 ${esc(it.notes)}</p>` : ''}
-    <p class="muted-xs">Надевала раз: ${it.wear_count || 0}${it.in_laundry ? ` · 🧺 в стирке (${formatDaysAgo(it.laundry_since)})` : ' · ✨ чистая'}</p>
+    <p class="muted-xs">Надевала раз: ${it.wear_count || 0}${it.in_laundry ? ` · 🧺 в стирке (${formatDaysAgo(it.laundry_since)})` : ' · ✨ чистая'}${it.needs_polish ? ' · 🪄 в очереди на ретушь' : it.polished_image_data ? ' · 💎 студийная ретушь' : ''}</p>
 
     <div class="detail-actions">
       <button type="button" class="btn ${it.in_laundry ? 'btn-sage' : 'btn-soft'} btn-sm" id="det-laundry-btn">
@@ -1390,6 +1381,10 @@ function openItemDetail(itemId) {
         ${it.favorite ? '⭐ В любимых' : '☆ В любимые'}
       </button>
     </div>
+
+    <button type="button" class="btn btn-soft btn-sm full-w" id="det-polish-btn" style="margin-bottom:8px">
+      ${it.needs_polish ? '🪄 Уже в очереди на ретушь (убрать)' : '🪄 Отправить в очередь на ретушь'}
+    </button>
 
     ${
       !it.in_laundry
@@ -1442,10 +1437,46 @@ function openItemDetail(itemId) {
     it.favorite = !it.favorite;
     renderAll();
     openItemDetail(it.id);
+    if (state.isDemo) return;
     try {
       await updateItem(it.id, { favorite: it.favorite });
     } catch (err) {
       showToast('Ошибка: ' + err.message);
+    }
+  });
+
+  $('det-polish-btn')?.addEventListener('click', async () => {
+    const btn = $('det-polish-btn');
+    const next = !it.needs_polish;
+    btn.disabled = true;
+    try {
+      if (state.isDemo) {
+        it.needs_polish = next;
+        renderAll();
+        openItemDetail(it.id);
+        return;
+      }
+      const patch = { needs_polish: next };
+      if (next) {
+        // Stage current image as raw_photo_b64 so Nano Banana can polish older items too!
+        const imgUrl = getItemImg(it);
+        if (imgUrl) {
+          const resp = await fetch(imgUrl);
+          const blob = await resp.blob();
+          const comp = await compressPhoto(blob, 900, 0.84);
+          patch.raw_photo_b64 = comp.base64;
+        }
+      } else {
+        patch.raw_photo_b64 = null;
+      }
+      const updated = await updateItem(it.id, patch);
+      Object.assign(it, updated);
+      renderAll();
+      openItemDetail(it.id);
+      showToast(next ? '🪄 Вещь встала в очередь на ИИ-ретушь!' : 'Убрала из очереди на ретушь');
+    } catch (err) {
+      showToast('Ошибка: ' + err.message);
+      btn.disabled = false;
     }
   });
 

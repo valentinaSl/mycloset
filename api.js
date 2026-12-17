@@ -123,11 +123,14 @@ export async function resolveImageUrls(paths) {
 
 // -------- Wardrobe Items --------
 
+const ITEM_COLUMNS =
+  'id, user_id, name, category, subcategory, colors, color_hex, styles, seasons, warmth, occasions, comfort, fit, notes, image_path, original_image_path, polished_image_data, needs_polish, in_laundry, laundry_since, wear_count, last_worn_at, favorite, created_at, updated_at';
+
 export async function fetchItems() {
   const client = await getClient();
   const { data, error } = await client
     .from('wardrobe_items')
-    .select('*')
+    .select(ITEM_COLUMNS)
     .order('created_at', { ascending: false });
   if (error) throw error;
   return data || [];
@@ -138,7 +141,7 @@ export async function createItem(itemRow) {
   const { data, error } = await client
     .from('wardrobe_items')
     .insert(itemRow)
-    .select('*')
+    .select(ITEM_COLUMNS)
     .single();
   if (error) throw error;
   return data;
@@ -150,7 +153,7 @@ export async function updateItem(id, patch) {
     .from('wardrobe_items')
     .update(patch)
     .eq('id', id)
-    .select('*')
+    .select(ITEM_COLUMNS)
     .single();
   if (error) throw error;
   return data;

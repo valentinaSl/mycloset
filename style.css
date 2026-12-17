@@ -763,6 +763,46 @@ html, body {
   font-size: 11px;
   font-weight: 700;
 }
+.polish-ribbon {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 250, 248, 0.92);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(200, 130, 136, 0.35);
+  color: var(--rose-deep);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.polish-queue-bar {
+  margin-top: 10px;
+  padding: 10px 13px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, #FCF1F2 0%, #F7EFE7 100%);
+  border: 1px solid rgba(200, 130, 136, 0.25);
+  color: var(--rose-deep);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.polish-hint-pill {
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--rose-soft);
+  color: var(--rose-deep);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  text-align: center;
+}
+.photo-mode-bar.two-modes {
+  grid-template-columns: repeat(2, 1fr);
+}
 .card-laundry-btn {
   position: absolute;
   top: 8px;
