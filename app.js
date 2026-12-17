@@ -21,10 +21,21 @@ import {
 import { fetchWeather, getWeatherSlice, searchCity, getBrowserLocation } from './weather.js';
 import { compressPhoto, softPolishOriginal } from './studio.js';
 
-// Register PWA Service Worker
+// Register PWA Service Worker with auto-refresh when a new version activates
 if ('serviceWorker' in navigator) {
+  let swRefreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swRefreshing) return;
+    swRefreshing = true;
+    window.location.reload();
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch(() => {});
   });
 }
 
@@ -81,6 +92,7 @@ const state = {
 
   activeTab: 'today',
   occasion: 'универ',
+  moodColor: '',
   anchorItemId: null,
   closetCat: 'all',
   closetSub: 'all',
@@ -385,6 +397,20 @@ $('occasion-chips').addEventListener('click', (e) => {
   document.querySelectorAll('[data-occasion]').forEach((b) =>
     b.classList.toggle('active', b.dataset.occasion === state.occasion)
   );
+  if (state.outfitHistory.length) generateNextOutfit(true);
+});
+
+$('mood-color-chips')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mood-color]');
+  if (!btn) return;
+  const col = btn.dataset.moodColor || '';
+  state.moodColor = state.moodColor === col ? '' : col;
+  document.querySelectorAll('#mood-color-chips [data-mood-color]').forEach((b) =>
+    b.classList.toggle('active', (b.dataset.moodColor || '') === state.moodColor)
+  );
+  const lbl = $('mood-color-active-lbl');
+  if (lbl) lbl.textContent = state.moodColor ? `(${state.moodColor})` : '(любой)';
+  if (state.outfitHistory.length) generateNextOutfit(true);
 });
 
 function renderTodayMeta() {
@@ -455,7 +481,7 @@ const NEUTRAL_COLOR_HINTS = [
 const COLOR_DICTIONARY = [
   { key: 'чёрный', stems: ['чёрн', 'черн'] },
   { key: 'белый', stems: ['бел'] },
-  { key: 'молочный', stems: ['молоч', 'крем'] },
+  { key: 'молочный', stems: ['молоч', 'крем', 'бел', 'айвори'] },
   { key: 'бежевый', stems: ['беж', 'песоч', 'кэмел', 'кофей'] },
   { key: 'коричневый', stems: ['коричн', 'шоколад', 'какао'] },
   { key: 'серый', stems: ['сер', 'графит'] },
@@ -558,6 +584,17 @@ function isZipUp(it) {
 function isMidLayer(it) {
   return it?.category === 'outerwear' && !isTrueCoatOrJacket(it);
 }
+function isColdOnlyAccessory(it) {
+  const s = `${it?.subcategory || ''} ${it?.name || ''}`.toLowerCase();
+  return /шарф|шапк|бини|перчат|варежк/.test(s);
+}
+function isSunAccessory(it) {
+  const s = `${it?.subcategory || ''} ${it?.name || ''}`.toLowerCase();
+  return /очк|кепк|бейсболк|панам/.test(s);
+}
+function isStyleDetailAccessory(it) {
+  return it?.category === 'accessory' && !isColdOnlyAccessory(it);
+}
 function isWaterResistantBag(it) {
   const s = `${it?.name || ''} ${it?.subcategory || ''} ${it?.notes || ''}`.toLowerCase();
   return /кожан|водоотталк|hedgren|рюкзак/.test(s) && !/хлопк|тканев/.test(s);
@@ -596,11 +633,6 @@ function isLayerConflict(existingPieces, candidate) {
     if (isMidLayer(ex) && isMidLayer(candidate)) return true;
     // NEVER two coats/jackets
     if (isTrueCoatOrJacket(ex) && isTrueCoatOrJacket(candidate)) return true;
-    // Never sport fitted zip + blazer
-    if ((isZipUp(ex) && isBlazer(candidate)) || (isZipUp(candidate) && isBlazer(ex))) return true;
-    // Never bulky zip-up + fitted coat unless coat over thin cardigan/blazer (already safe since coat + midLayer allowed only if needed)
-    if (isZipUp(ex) && isTrueCoatOrJacket(candidate) && (ex.fit === 'оверсайз' || ex.fit === 'свободный')) return true;
-    if (isZipUp(candidate) && isTrueCoatOrJacket(ex) && (candidate.fit === 'оверсайз' || candidate.fit === 'свободный')) return true;
   }
   return false;
 }
@@ -795,13 +827,27 @@ function passesHardConstraints(item, c, weatherSlice, occasion) {
     if (!c.requireSmallBag && !c.requireBigBag) {
       // UNI: MUST fit iPad + water -> NEVER small bags!
       if (occasion === 'универ' && vol === 'small') return false;
-      // DATE / GOING OUT: avoid huge canvas grocery shoppers unless user asked
-      if ((occasion === 'свидание' || occasion === 'выход') && /шоппер/.test((item.subcategory || '').toLowerCase())) {
+      // DATE / GOING OUT / CAFE: avoid huge canvas grocery shoppers unless user asked
+      if ((occasion === 'свидание' || occasion === 'выход' || occasion === 'кафе') && /шоппер/.test((item.subcategory || '').toLowerCase())) {
+        return false;
+      }
+      // BUSINESS: structured leather totes/mini-bags, never casual canvas shoppers or mini-backpack
+      if (occasion === 'деловая' && (/шоппер|рюкзак|вельвет/.test(hay))) {
         return false;
       }
       // SPORT: no mini gold-clasp evening bags
       if (occasion === 'спорт' && vol === 'small') return false;
     }
+  }
+
+  // Smart occasion hard rules
+  if (occasion === 'дела' && item.category === 'shoes' && isHeels(item) && !c.requireHeels) {
+    return false; // "По делам" = zero heels unless explicitly asked
+  }
+  if (occasion === 'деловая') {
+    if (isShorts(item) && !c.requireShorts) return false;
+    if (isLeggings(item) && !c.requireLeggings) return false;
+    if (/спорт/.test((item.subcategory || '').toLowerCase())) return false;
   }
 
   // 3. Real weather hard cutoffs (Israel climate)
@@ -810,8 +856,8 @@ function passesHardConstraints(item, c, weatherSlice, occasion) {
   const isRainy = rainProb >= 45;
   const isHeavyRain = rainProb >= 70;
 
-  // NEVER shorts when it's cool (< 21°C) or rainy (unless user literally typed "хочу шорты" or occasion is home/sport indoors)
-  if (isShorts(item) && !c.requireShorts && occasion !== 'дом' && occasion !== 'спорт') {
+  // NEVER shorts when it's cool (< 21°C) or rainy (unless user literally typed "хочу шорты" or indoor sport)
+  if (isShorts(item) && !c.requireShorts && occasion !== 'спорт') {
     if (effTemp < 21 || isRainy) return false;
   }
 
@@ -828,8 +874,8 @@ function passesHardConstraints(item, c, weatherSlice, occasion) {
     return false;
   }
 
-  // In cold/rainy weather (<= 16°C or rain >= 60%), avoid freezing thin spaghetti-strap summer tops/dresses when warm alternatives exist
-  if ((effTemp <= 16 || isHeavyRain) && occasion !== 'дом') {
+  // In cold/rainy weather (<= 16°C or rain >= 60%), avoid freezing thin spaghetti-strap summer dresses when warm alternatives exist
+  if (effTemp <= 16 || isHeavyRain) {
     if (item.category === 'dress' && (item.warmth || 2) <= 1 && !c.requireDress && occasion !== 'свидание' && occasion !== 'выход') {
       return false;
     }
@@ -861,6 +907,18 @@ function targetWarmthForSlice(slice, c) {
   return 5;
 }
 
+function itemMatchesColorKey(item, colKey) {
+  if (!colKey) return false;
+  const dict = COLOR_DICTIONARY.find((d) => d.key === colKey);
+  if (!dict) return false;
+  const colsStr = (item?.colors || []).join(' ').toLowerCase().replace(/ё/g, 'е');
+  const nameStr = (item?.name || '').toLowerCase().replace(/ё/g, 'е');
+  return dict.stems.some((st) => {
+    const s = st.replace(/ё/g, 'е');
+    return colsStr.includes(s) || nameStr.includes(s);
+  });
+}
+
 function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 1.6) {
   const targetW = targetWarmthForSlice(slice, c);
   const effTemp = slice.effTemp ?? 20;
@@ -877,9 +935,32 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 1.6) {
     s -= diff * 2.8;
   }
 
-  // Occasion match
-  if ((item.occasions || []).includes(occasion)) s += 5;
+  // Occasion match (with smart aliases for new occasions!)
+  const occs = item.occasions || [];
+  if (occs.includes(occasion)) s += 5;
+  else if (occasion === 'кафе' && (occs.includes('прогулка') || occs.includes('свидание'))) s += 4;
+  else if (occasion === 'дела' && (occs.includes('прогулка') || occs.includes('универ'))) s += 4;
+  else if (occasion === 'деловая' && (isBlazer(item) || /рубашк|минимализм|прямой/.test(hay))) s += 6;
   else s -= 2;
+
+  // Extra vibe boosts for Cafe / Business / Errands
+  if (occasion === 'деловая') {
+    if (isBlazer(item)) s += 12;
+    if (/рубашк/.test(hay)) s += 8;
+    if ((item.styles || []).includes('минимализм') || (item.styles || []).includes('нарядный')) s += 4;
+    if (/ботильон|слингбэк/.test(hay)) s += 7;
+    if (/старые|оверсайз/.test(hay)) s -= 6;
+  }
+  if (occasion === 'дела') {
+    if ((item.comfort || 4) >= 5) s += 5;
+    if (/кроссов|кед/.test(hay)) s += 7;
+    if (/старые/.test(hay)) s += 4; // old comfy NB 530 shine here!
+    if (isZipUp(item) || isHeavyTop(item)) s += 4;
+  }
+  if (occasion === 'кафе') {
+    if ((item.styles || []).includes('романтичный') || (item.styles || []).includes('минимализм') || isBlazer(item) || isCardigan(item)) s += 4;
+    if (item.category === 'bag' && getBagVolume(item) === 'small') s += 8;
+  }
 
   // Rain & cold smart adjustments
   if (item.category === 'shoes') {
@@ -958,8 +1039,7 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 1.6) {
   if (c.requireScarf && item.category === 'accessory') s += 20;
 
   for (const col of c.wantColors) {
-    const dict = COLOR_DICTIONARY.find((d) => d.key === col);
-    if (dict && dict.stems.some((st) => hay.includes(st.replace(/ё/g, 'е')))) s += 10;
+    if (itemMatchesColorKey(item, col)) s += 24;
   }
   for (const st of c.wantStyles) {
     if ((item.styles || []).includes(st) || item.fit === st || hay.includes(st)) s += 6;
@@ -987,10 +1067,12 @@ function summarizeOutfit(pieces, slice, c, occasion, needOuter) {
   const occTitles = {
     универ: ['На пары — удобно и стильно', 'Учебный образ на день', 'Собранный лук в универ'],
     прогулка: ['На прогулку — легко и уютно', 'Свободный городской образ', 'Комфортный лук на выход'],
+    кафе: ['В кафе — Pinterest-кэжуал', 'Собранный образ на встречу', 'Уютный стильный лук'],
     свидание: ['Красивый образ на свидание', 'Эффектный вечерний лук', 'Нежный и собранный вариант'],
     выход: ['Стильный образ на выход', 'Акцентный вечерний лук', 'Готовый образ без лишнего'],
-    спорт: ['Удобный спортивный комплект', 'На тренировку и дела', 'Лёгкий спорт-кэжуал'],
-    дом: ['Мягкий домашний уют', 'Максимальный комфорт', 'Расслабленный вариант']
+    деловая: ['Собранный деловой образ', 'Smart-casual на встречу', 'Строго и со вкусом'],
+    дела: ['Быстро по делам — максимум удобства', 'Накинула и пошла', 'Лёгкий комфортный вариант'],
+    спорт: ['Удобный спортивный комплект', 'На тренировку и дела', 'Лёгкий спорт-кэжуал']
   };
   const pool = occTitles[occasion] || ['Образ на день'];
   const title = pool[Math.floor(Math.random() * pool.length)];
@@ -1035,6 +1117,12 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
   const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
   const occasion = state.occasion;
   const c = parseMoodConstraints($('mood-input')?.value || '');
+  if (state.moodColor && !c.forbidColors.has(state.moodColor)) {
+    c.wantColors.add(state.moodColor);
+    if (!c.badges.includes(`цвет: ${state.moodColor}`)) {
+      c.badges.unshift(`цвет: ${state.moodColor}`);
+    }
+  }
   const anchor = cleanItems.find((i) => i.id === state.anchorItemId);
 
   const effTemp = slice.effTemp ?? 20;
@@ -1043,17 +1131,17 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
   const isHeavyRain = rainProb >= 70;
   const needOuter =
     !c.forbidOuter &&
-    occasion !== 'дом' &&
     (effTemp <= 19 ||
       slice.eveningTemp <= 17 ||
       isRainy ||
+      occasion === 'деловая' ||
       c.requireJacket ||
       c.requireBlazer ||
       c.requireCardigan ||
       c.requireZip ||
       c.wantWarmer);
   const mustHaveRealCoat =
-    !c.forbidOuter && !c.forbidJacket && occasion !== 'дом' && (effTemp <= 15 || isHeavyRain || c.requireJacket);
+    !c.forbidOuter && !c.forbidJacket && (effTemp <= 15 || isHeavyRain || c.requireJacket);
 
   const allowed = cleanItems.filter((it) => it.id === anchor?.id || passesHardConstraints(it, c, slice, occasion));
 
@@ -1120,36 +1208,54 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       }
     }
 
-    // Pick outer layer (NEVER double mid-layers or cardigan over sweater!)
-    const hasOuterAlready = pieces.some((p) => p.category === 'outerwear');
+    // Pick outer layers cleanly:
+    // - In cold / windy / rainy weather (<= 16°C), allow full cozy 3-layering:
+    //   [base top] + [1 mid-layer: zip/cardigan/blazer] + [1 jacket/coat]!
+    // - Over a heavy top (sweater/sweatshirt), ONLY add [1 jacket/coat] (never cardigan/zip/blazer).
     const hasHeavyTopNow = pieces.some(isHeavyTop);
+    const hasMidNow = pieces.some(isMidLayer);
     const hasRealCoatNow = pieces.some(isTrueCoatOrJacket);
+    const hasDressNow = pieces.some((p) => p.category === 'dress');
 
-    if (needOuter && !hasRealCoatNow) {
-      let outerFilter = null;
-      if (mustHaveRealCoat || hasHeavyTopNow) {
-        // Over a sweater/sweatshirt OR in 15°C / heavy rain: ONLY a true jacket/coat!
-        outerFilter = isTrueCoatOrJacket;
-      } else if (c.requireBlazer) {
-        outerFilter = isBlazer;
-      } else if (c.requireCardigan) {
-        outerFilter = isCardigan;
-      } else if (c.requireZip) {
-        outerFilter = isZipUp;
-      }
+    // Step 1: Mid-layer (zip-up / cardigan / blazer) if no heavy top and no mid-layer yet
+    const wantMidLayer =
+      !c.forbidOuter &&
+      !hasHeavyTopNow &&
+      !hasMidNow &&
+      (c.requireBlazer ||
+        c.requireCardigan ||
+        c.requireZip ||
+        occasion === 'деловая' ||
+        (!hasDressNow && effTemp <= 16 && Math.random() < 0.72) ||
+        (needOuter && !mustHaveRealCoat));
 
-      if (!hasOuterAlready || (mustHaveRealCoat && !hasRealCoatNow)) {
-        const o = pickBest('outerwear', pieces, outerFilter);
-        // Only add if it actually satisfies the layer rules (never add cardigan on sweater!)
-        if (o && (!hasHeavyTopNow || isTrueCoatOrJacket(o)) && (!mustHaveRealCoat || isTrueCoatOrJacket(o) || !hasOuterAlready)) {
-          pieces.push(o);
-        }
-      }
+    if (wantMidLayer) {
+      let midFilter = isMidLayer;
+      if (c.requireBlazer) midFilter = isBlazer;
+      else if (c.requireCardigan) midFilter = isCardigan;
+      else if (c.requireZip) midFilter = isZipUp;
+      else if (occasion === 'деловая') midFilter = isBlazer;
+      const mid = pickBest('outerwear', pieces, midFilter);
+      if (mid && isMidLayer(mid)) pieces.push(mid);
     }
 
-    // Pick shoes (not needed for 'дом' unless anchor is shoes or user explicitly asked)
-    const needShoes = occasion !== 'дом' || anchor?.category === 'shoes' || c.requireHeels || c.requireSneakers || c.requireRainBoots;
-    if (needShoes && !pieces.some((p) => p.category === 'shoes')) {
+    // Step 2: True coat / jacket (on top of base, or base + zip/cardigan, or sweater!)
+    const wantRealCoat =
+      !c.forbidOuter &&
+      !c.forbidJacket &&
+      !hasRealCoatNow &&
+      (mustHaveRealCoat ||
+        c.requireJacket ||
+        (needOuter && hasHeavyTopNow) ||
+        (needOuter && !pieces.some((p) => p.category === 'outerwear')));
+
+    if (wantRealCoat) {
+      const coat = pickBest('outerwear', pieces, isTrueCoatOrJacket);
+      if (coat && isTrueCoatOrJacket(coat)) pieces.push(coat);
+    }
+
+    // Pick shoes
+    if (!pieces.some((p) => p.category === 'shoes')) {
       let shoeFilter = null;
       if (c.requireRainBoots) shoeFilter = isRainBoots;
       else if (c.requireHeels) shoeFilter = isHeels;
@@ -1159,8 +1265,8 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       if (sh) pieces.push(sh);
     }
 
-    // Pick bag (STRICTLY 0 bags if forbidBag or 'дом' without explicit requireBag!)
-    const needBag = !c.forbidBag && (occasion !== 'дом' || c.requireBag || anchor?.category === 'bag');
+    // Pick bag (STRICTLY 0 bags if forbidBag!)
+    const needBag = !c.forbidBag;
     if (needBag && !pieces.some((p) => p.category === 'bag')) {
       let bagFilter = null;
       if (occasion === 'универ' && !c.requireSmallBag) {
@@ -1170,15 +1276,26 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
       if (bg) pieces.push(bg);
     }
 
-    // Optional scarf if really cold (<= 14°C) or user asked for scarf
-    const needScarf =
-      !c.forbidAccessory &&
-      occasion !== 'дом' &&
-      occasion !== 'спорт' &&
-      (c.requireScarf || (effTemp <= 14 && Math.random() < 0.65));
-    if (needScarf && !pieces.some((p) => p.category === 'accessory')) {
-      const acc = pickBest('accessory', pieces);
-      if (acc) pieces.push(acc);
+    // Optional accessories: cold scarf/hat when <= 15°C + up to 1-2 style details (scrunchies, hair clips, jewelry, belt, sunglasses, socks, lip gloss)
+    if (!c.forbidAccessory) {
+      const wantColdAcc = c.requireScarf || (effTemp <= 15 && Math.random() < 0.7);
+      if (wantColdAcc && !pieces.some((p) => p.category === 'accessory' && isColdOnlyAccessory(p))) {
+        const coldAcc = pickBest('accessory', pieces, isColdOnlyAccessory);
+        if (coldAcc && isColdOnlyAccessory(coldAcc)) pieces.push(coldAcc);
+      }
+      // Also pick 1 style detail (hair clip / scrunchie / jewelry / belt / socks / sunglasses) if available!
+      const styleDetails = allowed.filter(
+        (i) =>
+          isStyleDetailAccessory(i) &&
+          (!isSunAccessory(i) || rainProb < 35) &&
+          !pieces.some((p) => p.id === i.id)
+      );
+      if (styleDetails.length) {
+        const rankedDet = styleDetails
+          .map((it) => ({ it, sc: scoreCandidate(it, pieces, c, slice, occasion, 3.5) }))
+          .sort((a, b) => b.sc - a.sc);
+        if (rankedDet[0]) pieces.push(rankedDet[0].it);
+      }
     }
 
     // Order pieces cleanly: dress / top -> bottom -> outerwear -> shoes -> bag -> accessory
@@ -1186,9 +1303,14 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set()) {
     pieces.sort((a, b) => (catOrder[a.category] || 9) - (catOrder[b.category] || 9));
 
     const key = pieces.map((p) => p.id).sort().join('|');
+    const hasMoodColor = !state.moodColor || pieces.some((p) => itemMatchesColorKey(p, state.moodColor));
     if (pieces.length >= 2) {
-      bestCandidate = { pieces, key };
-      if (!avoidKeys.has(key)) break;
+      if (!bestCandidate || (hasMoodColor && !bestCandidate.hasMoodColor)) {
+        bestCandidate = { pieces, key, hasMoodColor };
+      } else if (hasMoodColor && !avoidKeys.has(key)) {
+        bestCandidate = { pieces, key, hasMoodColor };
+      }
+      if (hasMoodColor && !avoidKeys.has(key)) break;
     }
   }
 
@@ -1261,9 +1383,13 @@ function swapSingleItemInOutfit(itemId) {
     if (bigOnes.length) candidates = bigOnes;
   }
 
-  // Keep real coat requirement in 15°C / heavy rain if swapping outer over heavy top
-  if (target.category === 'outerwear' && others.some(isHeavyTop)) {
-    candidates = candidates.filter(isTrueCoatOrJacket);
+  // Preserve exact outer sub-role (mid-layer vs real coat) when swapping one outer in a 3-layer outfit!
+  if (target.category === 'outerwear') {
+    if (isTrueCoatOrJacket(target) && (others.some(isHeavyTop) || others.some(isMidLayer))) {
+      candidates = candidates.filter(isTrueCoatOrJacket);
+    } else if (isMidLayer(target) && others.some(isTrueCoatOrJacket)) {
+      candidates = candidates.filter(isMidLayer);
+    }
   }
 
   if (!candidates.length) {
@@ -1271,7 +1397,12 @@ function swapSingleItemInOutfit(itemId) {
     return;
   }
 
-  const roleKey = `${target.category}`;
+  const roleKey =
+    target.category === 'outerwear'
+      ? isTrueCoatOrJacket(target)
+        ? 'outerwear_coat'
+        : 'outerwear_mid'
+      : `${target.category}`;
   if (!state.swapTried[roleKey]) state.swapTried[roleKey] = new Set([itemId]);
   state.swapTried[roleKey].add(itemId);
 
@@ -1749,7 +1880,9 @@ function openSavedOutfitModal(outfitId) {
   openModal('outfit-modal');
 }
 
-// -------- PINTEREST OUTFIT COLLAGE GENERATOR (1080x1350 PNG) --------
+// -------- PINTEREST / POLYVORE FLAT-LAY COLLAGE GENERATOR (1080x1350 PNG) --------
+// Seamless unified white canvas: removes each garment's studio cream background
+// via adaptive 4-corner bilinear flood-fill and arranges cutouts organically!
 
 let currentCollageBlob = null;
 let currentCollageFilename = 'atelier-outfit.png';
@@ -1767,60 +1900,201 @@ function loadCanvasImage(src) {
   });
 }
 
-function drawRoundedRectPath(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
+// Adaptive 4-corner edge flood-fill cutout (handles studio cream gradients + white items safely!)
+function cutoutCatalogImage(img, category) {
+  if (!img || !img.width || !img.height) return null;
+  const maxDim = 560;
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
 
-function drawTruncatedText(ctx, text, x, y, maxW) {
-  let s = String(text || '');
-  if (ctx.measureText(s).width <= maxW) {
-    ctx.fillText(s, x, y);
-    return;
-  }
-  while (s.length > 2 && ctx.measureText(s + '…').width > maxW) {
-    s = s.slice(0, -1);
-  }
-  ctx.fillText(s + '…', x, y);
-}
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
 
-function computeCollageRects(n, areaX, areaY, areaW, areaH, gap) {
-  const rects = [];
-  const rowLayout = (rows) => {
-    const rCount = rows.length;
-    const rowH = (areaH - gap * (rCount - 1)) / rCount;
-    rows.forEach((cols, rIdx) => {
-      const cardW = Math.min((areaW - gap * (cols - 1)) / cols, rowH * 0.86);
-      const totalRowW = cardW * cols + gap * (cols - 1);
-      const startX = areaX + (areaW - totalRowW) / 2;
-      const y = areaY + rIdx * (rowH + gap);
-      for (let cIdx = 0; cIdx < cols; cIdx++) {
-        rects.push({ x: startX + cIdx * (cardW + gap), y, w: cardW, h: rowH });
+  let imgData;
+  try {
+    imgData = ctx.getImageData(0, 0, w, h);
+  } catch {
+    return c; // CORS fallback
+  }
+  const d = imgData.data;
+
+  // Average 4 corner patches (4x4 each) to model the exact smooth studio lighting gradient
+  const samplePatch = (sx, sy) => {
+    let r = 0, g = 0, b = 0, cnt = 0;
+    for (let dy = 0; dy < 4; dy++) {
+      for (let dx = 0; dx < 4; dx++) {
+        const px = Math.min(w - 1, Math.max(0, sx + dx));
+        const py = Math.min(h - 1, Math.max(0, sy + dy));
+        const idx = (py * w + px) * 4;
+        r += d[idx]; g += d[idx + 1]; b += d[idx + 2]; cnt++;
       }
-    });
+    }
+    return [r / cnt, g / cnt, b / cnt];
   };
 
-  if (n === 1) rowLayout([1]);
-  else if (n === 2) rowLayout([2]);
-  else if (n === 3) rowLayout([2, 1]);
-  else if (n === 4) rowLayout([2, 2]);
-  else if (n === 5) rowLayout([2, 3]);
-  else if (n === 6) rowLayout([3, 3]);
-  else if (n === 7) rowLayout([3, 4]);
-  else rowLayout([4, Math.min(4, n - 4)]);
+  const cTL = samplePatch(2, 2);
+  const cTR = samplePatch(w - 6, 2);
+  const cBL = samplePatch(2, h - 6);
+  const cBR = samplePatch(w - 6, h - 6);
 
-  return rects;
+  const bgDistAt = (x, y) => {
+    const u = x / Math.max(1, w - 1);
+    const v = y / Math.max(1, h - 1);
+    const bgR = (1 - u) * (1 - v) * cTL[0] + u * (1 - v) * cTR[0] + (1 - u) * v * cBL[0] + u * v * cBR[0];
+    const bgG = (1 - u) * (1 - v) * cTL[1] + u * (1 - v) * cTR[1] + (1 - u) * v * cBL[1] + u * v * cBR[1];
+    const bgB = (1 - u) * (1 - v) * cTL[2] + u * (1 - v) * cTR[2] + (1 - u) * v * cBL[2] + u * v * cBR[2];
+    const idx = (y * w + x) * 4;
+    const dr = d[idx] - bgR;
+    const dg = d[idx + 1] - bgG;
+    const db = d[idx + 2] - bgB;
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+
+  const runFloodFill = (tol) => {
+    const bgMask = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    let qHead = 0, qTail = 0;
+
+    const trySeed = (x, y) => {
+      const p = y * w + x;
+      if (bgMask[p]) return;
+      if (bgDistAt(x, y) <= tol) {
+        bgMask[p] = 1;
+        queue[qTail++] = p;
+      }
+    };
+
+    for (let x = 0; x < w; x++) { trySeed(x, 0); trySeed(x, h - 1); }
+    for (let y = 0; y < h; y++) { trySeed(0, y); trySeed(w - 1, y); }
+
+    while (qHead < qTail) {
+      const p = queue[qHead++];
+      const x = p % w;
+      const y = (p - x) / w;
+      const idx0 = p * 4;
+      const r0 = d[idx0], g0 = d[idx0 + 1], b0 = d[idx0 + 2];
+
+      const checkNbr = (nx, ny) => {
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) return;
+        const np = ny * w + nx;
+        if (bgMask[np]) return;
+        const distBg = bgDistAt(nx, ny);
+        if (distBg <= tol) {
+          bgMask[np] = 1;
+          queue[qTail++] = np;
+        } else if (distBg <= tol + 8) {
+          // Allow stepping across gentle studio shadow gradients smoothly
+          const ni = np * 4;
+          const step = Math.abs(d[ni] - r0) + Math.abs(d[ni + 1] - g0) + Math.abs(d[ni + 2] - b0);
+          if (step <= 14) {
+            bgMask[np] = 1;
+            queue[qTail++] = np;
+          }
+        }
+      };
+
+      checkNbr(x - 1, y);
+      checkNbr(x + 1, y);
+      checkNbr(x, y - 1);
+      checkNbr(x, y + 1);
+    }
+
+    // For bags & straps (enclosed handle holes!): also clear interior pure-background holes in upper 58%
+    if (category === 'bag' || category === 'dress' || category === 'accessory') {
+      const holeTol = Math.min(12, tol * 0.72);
+      const maxHoleY = category === 'bag' ? Math.floor(h * 0.62) : Math.floor(h * 0.45);
+      for (let y = 2; y < maxHoleY; y++) {
+        for (let x = 2; x < w - 2; x++) {
+          const p = y * w + x;
+          if (!bgMask[p] && bgDistAt(x, y) <= holeTol) {
+            bgMask[p] = 1;
+          }
+        }
+      }
+    }
+
+    return { bgMask, bgCount: qTail };
+  };
+
+  // Try standard tolerance; if item is ultra-light and >82% got marked as bg, fall back to stricter tolerance
+  let tol = 18;
+  let { bgMask, bgCount } = runFloodFill(tol);
+  if (bgCount > w * h * 0.84) {
+    tol = 11;
+    ({ bgMask, bgCount } = runFloodFill(tol));
+  }
+
+  // Apply clean alpha + 1px soft edge feathering + find tight opaque bounding box
+  let minX = w, minY = h, maxX = 0, maxY = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const idx = p * 4;
+      if (bgMask[p]) {
+        d[idx + 3] = 0;
+      } else {
+        // Soft anti-alias pixels immediately touching background
+        const touchesBg =
+          (x > 0 && bgMask[p - 1]) ||
+          (x < w - 1 && bgMask[p + 1]) ||
+          (y > 0 && bgMask[p - w]) ||
+          (y < h - 1 && bgMask[p + w]);
+        if (touchesBg) {
+          const dist = bgDistAt(x, y);
+          const alpha = Math.max(0, Math.min(255, Math.round(((dist - tol * 0.5) / 14) * 255)));
+          d[idx + 3] = alpha;
+        }
+        if (d[idx + 3] > 35) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  if (maxX <= minX || maxY <= minY) return c;
+
+  const pad = 4;
+  const cx = Math.max(0, minX - pad);
+  const cy = Math.max(0, minY - pad);
+  const cw = Math.min(w - cx, maxX - minX + pad * 2 + 1);
+  const ch = Math.min(h - cy, maxY - minY + pad * 2 + 1);
+
+  const trimmed = document.createElement('canvas');
+  trimmed.width = cw;
+  trimmed.height = ch;
+  trimmed.getContext('2d').drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
+  return trimmed;
+}
+
+function drawCutoutFitted(ctx, cutout, box, rotDeg = 0) {
+  if (!cutout || !cutout.width || !cutout.height) return;
+  const scale = Math.min(box.w / cutout.width, box.h / cutout.height);
+  const dw = cutout.width * scale;
+  const dh = cutout.height * scale;
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
+  ctx.shadowColor = 'rgba(52, 42, 38, 0.11)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 9;
+  ctx.drawImage(cutout, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
 }
 
 async function generateOutfitCollageBlob(outfit) {
   const byId = new Map(state.items.map((i) => [i.id, i]));
-  const pieces = (outfit.item_ids || []).map((id) => byId.get(id)).filter(Boolean).slice(0, 8);
+  const pieces = (outfit.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
   if (!pieces.length) throw new Error('В образе нет вещей');
 
   const W = 1080;
@@ -1830,125 +2104,120 @@ async function generateOutfitCollageBlob(outfit) {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
 
-  // Editorial warm milk-cream gradient background
+  // Pure clean Pinterest flat-lay canvas (soft luminous white, zero cards/borders!)
   const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#FDF9F4');
-  bg.addColorStop(0.55, '#F8F1E8');
-  bg.addColorStop(1, '#F2EAE0');
+  bg.addColorStop(0, '#FFFFFF');
+  bg.addColorStop(0.7, '#FDFBF8');
+  bg.addColorStop(1, '#FAF5EE');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle boutique frame
-  ctx.strokeStyle = 'rgba(117, 101, 93, 0.14)';
-  ctx.lineWidth = 2;
-  drawRoundedRectPath(ctx, 28, 28, W - 56, H - 56, 36);
-  ctx.stroke();
-
-  // Header: Atelier brand + title + weather/occasion subtitle
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#B1686F';
-  ctx.font = '600 22px Manrope, -apple-system, sans-serif';
-  ctx.fillText('ATELIER  ·  LOOKBOOK', W / 2, 86);
-
-  ctx.fillStyle = '#342A26';
-  ctx.font = '600 50px "Cormorant Garamond", Georgia, serif';
-  drawTruncatedText(ctx, outfit.title || 'Образ дня', W / 2, 144, W - 130);
-
-  const subLine = [outfit.occasion || state.occasion, outfit.weather_fit || outfit.weather_summary || '']
-    .filter(Boolean)
-    .join('  ·  ');
-  if (subLine) {
-    ctx.fillStyle = '#75655D';
-    ctx.font = '500 23px Manrope, -apple-system, sans-serif';
-    drawTruncatedText(ctx, subLine, W / 2, 186, W - 140);
-  }
-
-  // Load all garment images in parallel
-  const imgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
-
-  // Draw adaptive balanced grid of garment cards
-  const rects = computeCollageRects(pieces.length, 64, 222, W - 128, 960, 26);
-
-  pieces.forEach((p, idx) => {
-    const r = rects[idx];
-    const img = imgs[idx];
-    if (!r) return;
-
-    // Soft card shadow
-    ctx.save();
-    ctx.shadowColor = 'rgba(82, 58, 46, 0.12)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 10;
-    ctx.fillStyle = '#F7F3EE';
-    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
-    ctx.fill();
-    ctx.restore();
-
-    // Clipped image (cover crop)
-    ctx.save();
-    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
-    ctx.clip();
-    ctx.fillStyle = '#F7F3EE';
-    ctx.fillRect(r.x, r.y, r.w, r.h);
-
-    if (img && img.width && img.height) {
-      const scale = Math.max(r.w / img.width, r.h / img.height);
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      const dx = r.x + (r.w - dw) / 2;
-      const dy = r.y + (r.h - dh) / 2;
-      ctx.drawImage(img, dx, dy, dw, dh);
-    }
-
-    // Bottom frosted caption pill
-    const pillH = 48;
-    const pillPad = 14;
-    ctx.fillStyle = 'rgba(255, 253, 250, 0.9)';
-    drawRoundedRectPath(ctx, r.x + pillPad, r.y + r.h - pillH - pillPad, r.w - pillPad * 2, pillH, 14);
-    ctx.fill();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#342A26';
-    ctx.font = '600 20px Manrope, -apple-system, sans-serif';
-    drawTruncatedText(ctx, p.name, r.x + r.w / 2, r.y + r.h - pillPad - 17, r.w - pillPad * 2 - 22);
-    ctx.restore();
-
-    // Delicate card border
-    ctx.strokeStyle = 'rgba(117, 101, 93, 0.12)';
-    ctx.lineWidth = 2;
-    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
-    ctx.stroke();
+  // Load & seamlessly cut out every garment
+  const rawImgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
+  const cutouts = new Map();
+  pieces.forEach((p, i) => {
+    const cut = cutoutCatalogImage(rawImgs[i], p.category);
+    if (cut) cutouts.set(p.id, cut);
   });
 
-  // Footer: color palette swatches + names
-  const hexes = [...new Set(pieces.map((p) => p.color_hex).filter(Boolean))].slice(0, 6);
-  const colorNames = [...new Set(pieces.flatMap((p) => p.colors || []))].slice(0, 5);
-  const footY = 1236;
+  const dress = pieces.find((p) => p.category === 'dress');
+  const top = pieces.find((p) => p.category === 'top');
+  const bottom = pieces.find((p) => p.category === 'bottom');
+  const outers = pieces.filter((p) => p.category === 'outerwear');
+  const midOuter = outers.find(isMidLayer);
+  const coatOuter = outers.find(isTrueCoatOrJacket);
+  const outer = coatOuter || midOuter || outers[0];
+  const shoes = pieces.find((p) => p.category === 'shoes');
+  const bag = pieces.find((p) => p.category === 'bag');
+  const accs = pieces.filter((p) => p.category === 'accessory');
 
-  if (hexes.length) {
-    const dotR = 14;
-    const dotGap = 42;
-    const startX = W / 2 - ((hexes.length - 1) * dotGap) / 2;
-    hexes.forEach((hex, i) => {
-      const cx = startX + i * dotGap;
-      ctx.beginPath();
-      ctx.arc(cx, footY, dotR, 0, Math.PI * 2);
-      ctx.fillStyle = hex;
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.stroke();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(117, 101, 93, 0.28)';
-      ctx.stroke();
-    });
+  // Organic Polyvore / Pinterest composition (draw back-to-front for natural gentle overlap!)
+  if (dress) {
+    // Dress hero on left, jacket/outer top-right, bag mid-right, shoes bottom-right, accessories floating in middle
+    drawCutoutFitted(ctx, cutouts.get(dress.id), { x: 55, y: 85, w: 510, h: 1120 }, 0);
+    if (midOuter && coatOuter) {
+      drawCutoutFitted(ctx, cutouts.get(midOuter.id), { x: 495, y: 80, w: 380, h: 420 }, -1.5);
+      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), { x: 650, y: 180, w: 390, h: 460 }, 1.2);
+    } else if (outer) {
+      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 515, y: 95, w: 505, h: 555 }, 1.2);
+    }
+    if (bag) {
+      const bagBox = outer
+        ? { x: 650, y: 615, w: 375, h: 420 }
+        : { x: 575, y: 270, w: 430, h: 500 };
+      drawCutoutFitted(ctx, cutouts.get(bag.id), bagBox, 0);
+    }
+    if (shoes) {
+      drawCutoutFitted(ctx, cutouts.get(shoes.id), { x: 475, y: 955, w: 430, h: 325 }, -1);
+    }
+    if (accs.length) {
+      const zone = outer
+        ? { x: 485, y: 630, w: 230, h: 310 }
+        : { x: 560, y: 95, w: 440, h: 200 };
+      accs.forEach((a, idx) => {
+        const subH = zone.h / accs.length;
+        drawCutoutFitted(ctx, cutouts.get(a.id), { x: zone.x, y: zone.y + idx * subH, w: zone.w, h: subH - 8 }, idx % 2 ? 2 : -2);
+      });
+    }
+  } else {
+    // Classic Pinterest lookbook layout (just like the reference!):
+    // Supports 3-layer cascade: base top -> mid-layer (zip/cardigan) -> coat/jacket!
+    if (top && midOuter && coatOuter) {
+      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 40, y: 40, w: 385, h: 470 }, -2);
+      drawCutoutFitted(ctx, cutouts.get(midOuter.id), { x: 315, y: 75, w: 415, h: 495 }, 0);
+      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), { x: 600, y: 115, w: 445, h: 530 }, 1.5);
+    } else if (top && outer) {
+      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 55, y: 45, w: 505, h: 545 }, -1.5);
+      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 395, y: 115, w: 625, h: 575 }, 0.8);
+    } else if (top) {
+      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 215, y: 55, w: 650, h: 565 }, 0);
+    } else if (outer) {
+      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 215, y: 55, w: 650, h: 585 }, 0);
+    }
+
+    if (bottom) {
+      const bBox = isShorts(bottom)
+        ? { x: 75, y: 625, w: 430, h: 455 }
+        : { x: 45, y: 575, w: 445, h: 715 };
+      drawCutoutFitted(ctx, cutouts.get(bottom.id), bBox, 0);
+    }
+
+    if (bag) {
+      drawCutoutFitted(ctx, cutouts.get(bag.id), { x: 695, y: 805, w: 345, h: 465 }, 0);
+    }
+
+    if (shoes) {
+      const shBox = bag
+        ? { x: 430, y: 970, w: 345, h: 315 }
+        : { x: 515, y: 900, w: 470, h: 375 };
+      drawCutoutFitted(ctx, cutouts.get(shoes.id), shBox, -1);
+    }
+
+    if (accs.length) {
+      // Center-right details showcase island (hair ties, clips, scarf, jewelry, glasses, lip gloss!)
+      const cols = accs.length === 1 ? 1 : 2;
+      const rows = Math.ceil(accs.length / cols);
+      const zone = { x: 495, y: 655, w: bag ? 515 : 515, h: 310 };
+      const cellW = zone.w / cols;
+      const cellH = zone.h / rows;
+      accs.forEach((a, idx) => {
+        const r = Math.floor(idx / cols);
+        const col = idx % cols;
+        drawCutoutFitted(
+          ctx,
+          cutouts.get(a.id),
+          { x: zone.x + col * cellW + 8, y: zone.y + r * cellH + 8, w: cellW - 16, h: cellH - 16 },
+          idx % 2 === 0 ? -2 : 2
+        );
+      });
+    }
   }
 
+  // Ultra-subtle signature watermark at bottom edge (barely visible, zero clutter)
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#75655D';
-  ctx.font = '500 22px Manrope, -apple-system, sans-serif';
-  const paletteTxt = colorNames.length ? `Палитра: ${colorNames.join(' · ')}` : 'Собрано в Atelier';
-  drawTruncatedText(ctx, paletteTxt, W / 2, 1288, W - 140);
+  ctx.fillStyle = 'rgba(117, 101, 93, 0.34)';
+  ctx.font = '600 16px Manrope, -apple-system, sans-serif';
+  ctx.fillText('ATELIER', W / 2, H - 22);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -2269,98 +2538,351 @@ $('ideas-mode-tabs').addEventListener('click', (e) => {
   $('ideas-search-box').classList.toggle('hidden', state.ideasMode !== 'search');
 });
 
+const RU_FASHION_DICT = [
+  ['юбка миди', 'midi skirt'], ['мини юбка', 'mini skirt'], ['мини-юбка', 'mini skirt'], ['юбка', 'skirt'],
+  ['брюки палаццо', 'wide leg tailored trousers'], ['палаццо', 'wide leg trousers'], ['классические брюки', 'tailored trousers'], ['брюки', 'trousers'],
+  ['джинсы', 'jeans'], ['шорты', 'shorts'], ['лосины', 'leggings'], ['легинсы', 'leggings'],
+  ['лоферы', 'loafers'], ['балетки', 'ballet flats'], ['мэри джейн', 'mary jane flats'], ['сандалии', 'leather sandals'],
+  ['босоножки', 'strappy sandals'], ['мюли', 'mules'], ['ботильоны', 'ankle boots'], ['сапоги', 'boots'],
+  ['кроссовки', 'sneakers'], ['кеды', 'canvas sneakers'], ['туфли', 'heels'], ['слингбэки', 'slingback heels'],
+  ['тренч', 'trench coat'], ['пальто', 'wool coat'], ['полупальто', 'cropped coat'], ['куртка', 'jacket'],
+  ['кожанка', 'faux leather jacket'], ['кожаная куртка', 'leather jacket'], ['бомбер', 'bomber jacket'],
+  ['джинсовка', 'denim jacket'], ['пиджак', 'blazer'], ['жакет', 'blazer'], ['кардиган', 'cardigan'],
+  ['свитер', 'knit sweater'], ['свитшот', 'sweatshirt'], ['худи', 'hoodie'], ['зипка', 'zip hoodie'],
+  ['рубашка', 'button down shirt'], ['блузка', 'blouse'], ['лонгслив', 'long sleeve top'], ['футболка', 't-shirt'],
+  ['майка', 'tank top'], ['топ', 'top'], ['корсет', 'corset top'], ['боди', 'bodysuit'], ['платье', 'dress'],
+  ['сумка-тоут', 'leather tote bag'], ['тоут', 'tote bag'], ['шоппер', 'shopper tote bag'], ['рюкзак', 'backpack'],
+  ['мини-сумка', 'mini bag'], ['багет', 'shoulder baguette bag'], ['сумка', 'bag'],
+  ['ремень', 'leather belt'], ['шарф', 'scarf'], ['очки', 'sunglasses'], ['крабик', 'hair claw clip'],
+  ['резинка', 'silk hair scrunchie'], ['заколка', 'hair clip'], ['ободок', 'headband'], ['кепка', 'baseball cap'],
+  ['носки', 'crew socks'], ['серьги', 'earrings'], ['кольца', 'rings'], ['цепочка', 'necklace'], ['часы', 'watch'],
+  ['молочный', 'cream'], ['молочная', 'cream'], ['молочные', 'cream'], ['кремовый', 'cream'], ['кремовая', 'cream'],
+  ['белый', 'white'], ['белая', 'white'], ['белые', 'white'], ['чёрный', 'black'], ['чёрная', 'black'], ['чёрные', 'black'],
+  ['черный', 'black'], ['черная', 'black'], ['черные', 'black'],
+  ['шоколадный', 'chocolate brown'], ['шоколадная', 'chocolate brown'], ['шоколадные', 'chocolate brown'],
+  ['коричневый', 'brown'], ['коричневая', 'brown'], ['коричневые', 'brown'],
+  ['бежевый', 'beige'], ['бежевая', 'beige'], ['бежевые', 'beige'], ['кэмел', 'camel'],
+  ['бордовый', 'burgundy'], ['бордовая', 'burgundy'], ['бордовые', 'burgundy'], ['винный', 'wine red'],
+  ['серый', 'grey'], ['серая', 'grey'], ['серые', 'grey'], ['графитовый', 'charcoal grey'],
+  ['тёмно-синий', 'navy'], ['темно-синий', 'navy'], ['синий', 'blue'], ['голубой', 'light blue'],
+  ['розовый', 'dusty pink'], ['пыльно-розовый', 'dusty rose'], ['пудровый', 'blush pink'],
+  ['зелёный', 'green'], ['зеленый', 'green'], ['оливковый', 'olive green'], ['красный', 'red'],
+  ['оверсайз', 'oversized'], ['приталенный', 'fitted'], ['приталенная', 'fitted'], ['широкие', 'wide leg'],
+  ['прямые', 'straight leg'], ['кожаный', 'leather'], ['кожаная', 'leather'], ['кожаные', 'leather'],
+  ['сатиновая', 'satin'], ['сатиновый', 'satin'], ['шёлковая', 'silk'], ['шелковая', 'silk'],
+  ['вязаный', 'knit'], ['вязаная', 'knit'], ['льняная', 'linen'], ['льняные', 'linen'],
+  ['хлопковая', 'cotton'], ['укороченный', 'cropped'], ['укороченная', 'cropped'],
+  ['длинный', 'long'], ['длинная', 'maxi'], ['миди', 'midi'], ['мини', 'mini'],
+  ['базовый', 'basic'], ['базовая', 'basic'], ['под джинсы', ''], ['на лето', 'summer'], ['на зиму', 'winter']
+];
+
+function ruFashionToEn(ruQuery) {
+  let s = String(ruQuery || '').trim().toLowerCase();
+  for (const [ru, en] of RU_FASHION_DICT) {
+    if (s.includes(ru)) {
+      s = s.split(ru).join(` ${en} `);
+    }
+  }
+  // Remove leftover Russian filler words (если остались неизвестные — оставим исходный фоллбэк)
+  const cleanedEn = s
+    .replace(/[а-яё]+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleanedEn.length >= 3 ? `women ${cleanedEn}` : ruQuery.trim();
+}
+
+function guessCategoryFromText(text) {
+  const s = String(text || '').toLowerCase();
+  if (/юбк|брюк|джинс|шорт|лосин|легинс|палаццо/.test(s)) return 'bottom';
+  if (/плать/.test(s)) return 'dress';
+  if (/лофер|балетк|сандал|босонож|мюл|ботильон|сапог|кроссов|кед|туфл|слингбэк/.test(s)) return 'shoes';
+  if (/сумк|шоппер|тоут|рюкзак|багет|клатч/.test(s)) return 'bag';
+  if (/тренч|пальт|куртк|бомбер|пиджак|жакет|кардиган|зипк|джинсовк/.test(s)) return 'outerwear';
+  if (/ремен|шарф|очк|крабик|резинк|заколк|ободок|серьг|кольц|цепочк|часы|носк|кепк|блеск|парфюм/.test(s)) return 'accessory';
+  return 'top';
+}
+
+function findBestPairsInCloset(targetCategory, preferredColors = []) {
+  const items = state.items.filter((i) => !i.in_laundry);
+  const pool = items.length ? items : state.items;
+  const companionCats = {
+    bottom: ['top', 'outerwear', 'shoes'],
+    top: ['bottom', 'outerwear', 'bag'],
+    outerwear: ['top', 'bottom', 'dress'],
+    shoes: ['bottom', 'dress', 'outerwear'],
+    bag: ['outerwear', 'dress', 'bottom'],
+    dress: ['outerwear', 'shoes', 'bag'],
+    accessory: ['outerwear', 'bottom', 'top']
+  }[targetCategory] || ['top', 'bottom', 'outerwear'];
+
+  const scored = pool
+    .filter((i) => companionCats.includes(i.category))
+    .map((i) => {
+      let sc = 1;
+      const hay = itemHaystack(i);
+      if (isNeutralItem(i)) sc += 2;
+      if (preferredColors.some((c) => hay.includes(c))) sc += 4;
+      if (i.favorite) sc += 2;
+      return { i, sc };
+    })
+    .sort((a, b) => b.sc - a.sc);
+
+  // Pick diverse categories for preview strip
+  const picked = [];
+  const seenCat = new Set();
+  for (const x of scored) {
+    if (!seenCat.has(x.i.category) || picked.length < 4) {
+      picked.push(x.i.id);
+      seenCat.add(x.i.category);
+    }
+    if (picked.length >= 4) break;
+  }
+  return picked;
+}
+
+let gapsOffset = 0;
+
 function runShopIdeas(mode, query = '') {
   if (mode === 'search' && query) {
-    state.ideasSummary = `Быстрый поиск по запросу «${query}» в ASOS, Google и Pinterest:`;
+    const enQuery = ruFashionToEn(query);
+    const cat = guessCategoryFromText(query);
+    const pairs = findBestPairsInCloset(cat);
+    const isTranslated = enQuery.toLowerCase() !== query.trim().toLowerCase();
+
+    state.ideasSummary = isTranslated
+      ? `Перевела запрос «${query}» → «${enQuery}» для точного поиска на ASOS, Zara/Google и Pinterest:`
+      : `Подборка поиска по запросу «${query}» в ASOS, Google и Pinterest:`;
+
     state.ideasResults = [
       {
         title: query,
-        category: 'top',
+        category: cat,
         color_hex: '#C88288',
-        why_fits_you: 'Открывает прямой поиск в ASOS, Google Shopping и подборку луков в Pinterest — можно сохранить в вишлист.',
-        pairs_with_ids: state.items.slice(0, 3).map((i) => i.id),
-        asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(query)}`,
-        google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(query)}`,
-        pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query + ' outfit')}`,
+        why_fits_you: `Точный поиск на ASOS («${enQuery}») + сразу подобрала вещи из твоего шкафа, с которыми это круто подружится.`,
+        pairs_with_ids: pairs,
+        asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(enQuery)}`,
+        google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(enQuery + ' zara mango cos')}`,
+        pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(enQuery + ' outfit aesthetic')}`,
         search_tags: ['поиск']
+      },
+      {
+        title: `${query} — в стиле minimal / Pinterest`,
+        category: cat,
+        color_hex: '#B79C87',
+        why_fits_you: 'Более спокойная эстетичная выборка без лишнего принта — хорошо впишется в твою молочно-шоколадно-чёрную базу.',
+        pairs_with_ids: pairs,
+        asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(enQuery + ' minimal')}`,
+        google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(query + ' купить израиль')}`,
+        pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(enQuery + ' street style')}`,
+        search_tags: ['минимализм']
       }
     ];
     renderIdeas();
     return;
   }
 
-  // Smart local capsule gap analyzer based on actual closet items
-  const counts = { top: 0, bottom: 0, dress: 0, outerwear: 0, shoes: 0, bag: 0 };
-  state.items.forEach((i) => {
-    if (counts[i.category] !== undefined) counts[i.category]++;
-  });
+  // ====================================================================
+  // REAL DYNAMIC CAPSULE GAP ANALYZER (inspects actual 90+ closet items!)
+  // Automatically hides any gap the moment you actually own that item!
+  // ====================================================================
+  const items = state.items;
+  const matchAny = (fn) => items.filter(fn);
+  const has = (fn) => items.some(fn);
 
-  const tops = state.items.filter((i) => i.category === 'top').slice(0, 2).map((i) => i.id);
-  const bottoms = state.items.filter((i) => i.category === 'bottom').slice(0, 2).map((i) => i.id);
+  const jeansCnt = matchAny(isJeans).length;
+  const blazersCnt = matchAny(isBlazer).length;
+  const dressesCnt = matchAny((i) => i.category === 'dress').length;
+  const lightDressesCnt = matchAny((i) => i.category === 'dress' && (i.warmth || 2) <= 1).length;
+  const shoesCnt = matchAny((i) => i.category === 'shoes').length;
+  const realCoatsCnt = matchAny(isTrueCoatOrJacket).length;
 
-  const catalog = [
+  const hasSkirt = has(isSkirt);
+  const hasTailoredPants = has(
+    (i) =>
+      i.category === 'bottom' &&
+      !isJeans(i) &&
+      !isShorts(i) &&
+      !isLeggings(i) &&
+      !/трикотаж|рубчик/.test(itemHaystack(i))
+  );
+  const hasFlatDressShoes = has(
+    (i) => i.category === 'shoes' && /лофер|балетк|мэри\s*джейн|мокасин|оксфорд/.test(itemHaystack(i))
+  );
+  const hasSummerSandals = has(
+    (i) => i.category === 'shoes' && /сандал|босонож|мюл|шлёп|шлеп|вьетнам/.test(itemHaystack(i))
+  );
+  const hasLightShirt = has(
+    (i) =>
+      i.category === 'top' &&
+      /рубашк/.test(itemHaystack(i)) &&
+      /бел|молоч|голуб|полос|крем|беж/.test(itemHaystack(i))
+  );
+  const hasTrenchOrLightJacket = has(
+    (i) =>
+      i.category === 'outerwear' &&
+      (/тренч|ветровк|джинсовк|плащ/.test(itemHaystack(i)) || (isTrueCoatOrJacket(i) && (i.warmth || 4) <= 3))
+  );
+  const hasBelt = has((i) => i.category === 'accessory' && /ремен/.test(itemHaystack(i)));
+  const hasHairOrJewelry = has(
+    (i) => i.category === 'accessory' && /резинк|крабик|заколк|ободок|серьг|кольц|цепочк|браслет|часы|очк/.test(itemHaystack(i))
+  );
+  const hasLightLongsleeve = has(
+    (i) =>
+      i.category === 'top' &&
+      /лонгслив/.test((i.subcategory || '').toLowerCase()) &&
+      !/термо/.test(itemHaystack(i)) &&
+      /бел|молоч|крем|беж/.test(itemHaystack(i))
+  );
+  const hasBlackLargeTote = has(
+    (i) =>
+      i.category === 'bag' &&
+      getBagVolume(i) === 'large' &&
+      !/шоппер/.test((i.subcategory || '').toLowerCase()) &&
+      /чёрн|черн/.test(itemHaystack(i))
+  );
+  const hasLightSweater = has(
+    (i) =>
+      isHeavyTop(i) && /молоч|крем|беж|бел|бордов/.test(itemHaystack(i))
+  );
+
+  const realGaps = [
     {
-      need: counts.outerwear < 2,
-      title: 'Молочный кардиган оверсайз',
-      category: 'outerwear',
-      color_hex: '#EDE4D7',
-      why_fits_you: 'Идеальный второй слой на прохладные вечера — связывает почти любой верх и низ в уютный Pinterest-образ.',
-      pairs_with_ids: [...tops, ...bottoms].slice(0, 4),
-      q: 'women cream oversized knit cardigan'
-    },
-    {
-      need: counts.bottom < 3,
-      title: 'Прямые светло-голубые джинсы',
-      category: 'bottom',
-      color_hex: '#89A6C4',
-      why_fits_you: 'Универсальная база в универ и на прогулку: дружит с футболками, свитшотами и рубашками.',
-      pairs_with_ids: tops,
-      q: 'women straight leg light blue jeans'
-    },
-    {
-      need: counts.top < 4,
-      title: 'Базовая белая плотная футболка',
-      category: 'top',
-      color_hex: '#F6F3EE',
-      why_fits_you: 'Не просвечивает, держит форму и работает и соло в жару, и нижним слоем под кардиган или куртку.',
-      pairs_with_ids: bottoms,
-      q: 'women white heavyweight cotton basic t-shirt'
-    },
-    {
-      need: counts.shoes < 2,
-      title: 'Кремовые минималистичные кеды',
+      need: !hasFlatDressShoes,
+      priority: 100,
+      title: 'Кожаные лоферы или балетки Mary Jane',
       category: 'shoes',
-      color_hex: '#EFE7DC',
-      why_fits_you: 'Удобно ходить целый день в универе, сочетаются и с джинсами, и с платьями.',
-      pairs_with_ids: [...bottoms, ...tops].slice(0, 3),
-      q: 'women cream minimalist leather sneakers'
+      color_hex: '#2B1F1E',
+      why_fits_you: `Реальный пробел: у тебя ${shoesCnt} пар обуви, но когда хочется «без каблуков» под пиджак, платье или в кафе — есть только кроссовки и кеды. Чёрные или бордовые лоферы закроют и универ, и деловые встречи, и свидания.`,
+      pairs_with_ids: findBestPairsInCloset('shoes', ['пиджак', 'чёрн', 'бордов', 'джинс']),
+      q: 'women black burgundy leather loafers mary jane flats'
     },
     {
-      need: counts.bag < 2,
-      title: 'Мягкая сумка-тоут на плечо (в универ)',
+      need: !hasTailoredPants,
+      priority: 96,
+      title: 'Широкие костюмные брюки-палаццо',
+      category: 'bottom',
+      color_hex: '#262528',
+      why_fits_you: `У тебя целых ${blazersCnt} классных пиджаков и ${jeansCnt} пар джинсов, но 0 классических брюк (только 2 трикотажных). Чёрные или шоколадные палаццо мгновенно сделают образы в кафе, на деловую и на выход в 2 раза дороже.`,
+      pairs_with_ids: findBestPairsInCloset('bottom', ['пиджак', 'лонгслив', 'слингбэк']),
+      q: 'women wide leg tailored trousers black chocolate'
+    },
+    {
+      need: !hasSkirt,
+      priority: 92,
+      title: 'Сатиновая миди-юбка (шоколад / чёрная / молочная)',
+      category: 'bottom',
+      color_hex: '#5D4037',
+      why_fits_you: 'В шкафу ровно 0 юбок! Струящаяся сатиновая миди-юбка дружит вообще со всем, что у тебя уже есть: со свитерами и ботильонами в прохладу, с пиджаками в кафе, с майками и кедами весной.',
+      pairs_with_ids: findBestPairsInCloset('bottom', ['свитер', 'кардиган', 'пиджак', 'лонгслив']),
+      q: 'women satin slip midi skirt chocolate brown black'
+    },
+    {
+      need: !hasSummerSandals,
+      priority: 88,
+      title: 'Минималистичные кожаные сандалии или мюли',
+      category: 'shoes',
+      color_hex: '#9E785D',
+      why_fits_you: `В шкафу ${lightDressesCnt || dressesCnt} лёгких летних платьев и 3 пары шорт, но 0 открытой летней обуви! Для израильской жары +28° кожаные минималистичные сандалии (чёрные или коньячные) — чистый мастхэв.`,
+      pairs_with_ids: findBestPairsInCloset('shoes', ['плать', 'шорт', 'майк']),
+      q: 'women minimalist leather flat sandals black brown'
+    },
+    {
+      need: !hasTrenchOrLightJacket,
+      priority: 84,
+      title: 'Бежевый тренч или лёгкая демисезонная куртка',
+      category: 'outerwear',
+      color_hex: '#CBB9A1',
+      why_fits_you: `Из настоящей верхней одежды от ветра и дождя у тебя только ${realCoatsCnt} тёплые вещи (кожаный бомбер и полупальто), а на израильские +16–20° с ветром и моросью тренч идеален — и поверх худи, и поверх платья.`,
+      pairs_with_ids: findBestPairsInCloset('outerwear', ['джинс', 'плать', 'лонгслив', 'кроссов']),
+      q: 'women classic beige belted trench coat'
+    },
+    {
+      need: !hasLightShirt,
+      priority: 80,
+      title: 'Белая или голубая оверсайз-рубашка (хлопок/лён)',
+      category: 'top',
+      color_hex: '#EEF3F7',
+      why_fits_you: 'Из рубашек сейчас только красная акцентная. Светлая оверсайз-рубашка работает в 3 режимах: нараспашку поверх маек в жару, под свитер/жилет зимой и заправленной в джинсы в универ.',
+      pairs_with_ids: findBestPairsInCloset('top', ['джинс', 'майк', 'свитер']),
+      q: 'women white light blue oversized cotton poplin shirt'
+    },
+    {
+      need: !hasBelt,
+      priority: 76,
+      title: 'Кожаный ремень с аккуратной пряжкой',
+      category: 'accessory',
+      color_hex: '#3A2A22',
+      why_fits_you: `У тебя ${jeansCnt} пар джинсов (включая большие бойфренды и баллоны) и 0 ремней! Один чёрный или шоколадный кожаный ремень моментально собирает посадку и делает образ завершённым.`,
+      pairs_with_ids: findBestPairsInCloset('accessory', ['джинс', 'пиджак']),
+      q: 'women minimalist black brown leather belt gold buckle'
+    },
+    {
+      need: !hasHairOrJewelry,
+      priority: 72,
+      title: 'Детали стиля: крабики, шёлковые резинки, очки, украшения',
+      category: 'accessory',
+      color_hex: '#C9A27E',
+      why_fits_you: 'В разделе «Детали» сейчас только 2 зимних шарфа. Фоткай свои любимые резинки, крабики, серёжки, часы и очки — или докинь на ASOS базовые очки и крупные серьги-кольца, они сразу «делают» коллажи как на Pinterest!',
+      pairs_with_ids: findBestPairsInCloset('accessory', ['пиджак', 'плать', 'лонгслив']),
+      q: 'women claw hair clip silk scrunchie gold hoop earrings sunglasses'
+    },
+    {
+      need: !hasLightLongsleeve,
+      priority: 68,
+      title: 'Молочный гладкий базовый лонгслив',
+      category: 'top',
+      color_hex: '#F2ECE1',
+      why_fits_you: 'Почти все твои лонгсливы тёмные (серые, чёрные, шоколадные), а светлый — только тёплая термокофта. Молочный гладкий лонгслив идеально освежит чёрный пиджак, шоколадный бомбер и бордовый кардиган.',
+      pairs_with_ids: findBestPairsInCloset('top', ['пиджак', 'бомбер', 'бордов', 'джинс']),
+      q: 'women cream fitted scoop neck long sleeve top'
+    },
+    {
+      need: !hasBlackLargeTote,
+      priority: 62,
+      title: 'Большой чёрный кожаный тоут в универ (под iPad)',
       category: 'bag',
-      color_hex: '#C4A68F',
-      why_fits_you: 'Вмещает планшет и мелочи, выглядит аккуратно и подходит к любой нейтральной палитре.',
-      pairs_with_ids: [...tops, ...bottoms].slice(0, 3),
-      q: 'women soft beige shoulder tote bag everyday'
+      color_hex: '#1F1F21',
+      why_fits_you: 'Чёрные сумки у тебя сейчас только маленькие (мини-сумка, багет, мини-рюкзак), а большие тоуты — кофейный и серый. Структурированный чёрный кожаный тоут закроет дождливые дни в универе и деловые встречи.',
+      pairs_with_ids: findBestPairsInCloset('bag', ['полупальто', 'пиджак', 'ботильон']),
+      q: 'women black structured faux leather work tote bag laptop'
+    },
+    {
+      need: !hasLightSweater,
+      priority: 58,
+      title: 'Мягкий молочный или бордовый вязаный свитер',
+      category: 'top',
+      color_hex: '#E9DFD1',
+      why_fits_you: 'У тебя много крутых кардиганов, но всего 2 самостоятельных свитера (серый и полосатый). Уютный молочный свитер мягко подсветит лицо в пасмурные зимние дни.',
+      pairs_with_ids: findBestPairsInCloset('top', ['джинс', 'полупальто', 'бомбер']),
+      q: 'women cream soft knit crewneck sweater oversized'
     }
   ];
 
-  const picked = catalog.filter((c) => c.need);
-  const finalList = (picked.length ? picked : catalog.slice(0, 3)).map((c) => ({
-    title: c.title,
-    category: c.category,
-    color_hex: c.color_hex,
-    why_fits_you: c.why_fits_you,
-    pairs_with_ids: c.pairs_with_ids,
-    asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(c.q)}`,
-    google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(c.q)}`,
-    pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(c.q + ' outfit')}`,
-    search_tags: ['капсула']
+  const activeGaps = realGaps.filter((g) => g.need).sort((a, b) => b.priority - a.priority);
+  const pageSize = 5;
+  const sliceStart = activeGaps.length > pageSize ? gapsOffset % activeGaps.length : 0;
+  const page = [];
+  for (let i = 0; i < Math.min(pageSize, activeGaps.length); i++) {
+    page.push(activeGaps[(sliceStart + i) % activeGaps.length]);
+  }
+  gapsOffset += pageSize;
+
+  state.ideasSummary = activeGaps.length
+    ? `Проверила все ${items.length} вещей в твоём шкафу — нашла ${activeGaps.length} реальных пробелов (показываю ${page.length} главных, нажми кнопку ещё раз, чтобы увидеть остальные):`
+    : `У тебя закрыты вообще все базовые позиции (${items.length} вещей) — можно искать точечные хотелки во вкладке «Найти вещь»!`;
+
+  state.ideasResults = page.map((g) => ({
+    title: g.title,
+    category: g.category,
+    color_hex: g.color_hex,
+    why_fits_you: g.why_fits_you,
+    pairs_with_ids: g.pairs_with_ids,
+    asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(g.q)}`,
+    google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(g.q + ' zara mango')}`,
+    pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(g.q + ' outfit')}`,
+    search_tags: ['реальный пробел']
   }));
 
-  state.ideasSummary = `Посмотрела баланс твоего шкафа (${state.items.length} вещей) — вот что откроет максимум новых сочетаний на ASOS:`;
-  state.ideasResults = finalList;
   renderIdeas();
 }
 

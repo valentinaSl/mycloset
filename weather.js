@@ -201,10 +201,14 @@ export function getWeatherSlice(weather, dayKey = 'today', timeSlot = 'all') {
   const isWholeDay = timeSlot === 'all';
   const temp = isWholeDay ? d.dayTemp : s.temp;
   const eveningTemp = isWholeDay ? d.eveningTemp : s.temp;
-  // For dressing: when picking for whole day, respect cooler evening if rain or big drop
-  const effTemp = isWholeDay ? Math.min(d.dayTemp, d.eveningTemp + 2) : s.temp;
-  const rainProb = s.rainProb ?? 0;
+  const feels = s.feelsLike ?? temp;
   const windSpeed = s.windSpeed ?? d.windSpeed ?? 0;
+  // For dressing: respect cooler evening, current cold temp on today, and wind-chill feelsLike!
+  let effTemp = isWholeDay ? Math.min(d.dayTemp, d.eveningTemp + 1, dayKey === 'today' ? d.nowTemp + 1 : 99) : s.temp;
+  if (windSpeed >= 18 && feels < effTemp) {
+    effTemp = Math.round((effTemp + feels) / 2);
+  }
+  const rainProb = s.rainProb ?? 0;
   const whenText = isWholeDay ? d.dayTitle : `${d.dayTitle} ${s.label}`;
 
   return {

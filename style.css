@@ -475,6 +475,59 @@ html, body {
   box-shadow: 0 4px 12px rgba(200, 130, 136, 0.28);
 }
 
+/* Mood color palette strip */
+.mood-color-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mood-color-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.color-mood-strip {
+  gap: 6px;
+}
+.color-mood-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--ink-soft);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.color-mood-btn.active {
+  background: #FFFFFF;
+  border-color: var(--rose);
+  color: var(--ink);
+  box-shadow: 0 3px 10px rgba(200, 130, 136, 0.24);
+}
+.cm-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(117, 101, 93, 0.28);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+}
+.cm-any {
+  background: conic-gradient(#D9A7AD, #D8C3A5, #82A6C9, #6E7F5E, #A992B5, #D9A7AD);
+  color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
 .sub-chips { margin-top: 8px; }
 .mini-chip {
   flex-shrink: 0;
