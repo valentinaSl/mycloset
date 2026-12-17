@@ -1420,6 +1420,7 @@ function renderOutfits() {
       <div class="outfit-nav-bar">
         ${canGoBack ? `<button type="button" class="btn btn-outline btn-sm" id="prev-outfit-btn" title="Предыдущий вариант">← Назад</button>` : ''}
         <button type="button" class="btn btn-soft btn-sm flex-1" id="next-outfit-btn">🔄 Другой образ</button>
+        <button type="button" class="btn btn-outline btn-sm" id="collage-outfit-btn" title="Сделать картинку-коллаж">🖼️ Коллаж</button>
       </div>
 
       <div class="outfit-actions">
@@ -1461,6 +1462,12 @@ $('outfits-container').addEventListener('click', async (e) => {
     } else {
       generateNextOutfit(false);
     }
+    return;
+  }
+
+  if (e.target.closest('#collage-outfit-btn')) {
+    const o = state.outfitHistory[state.outfitIndex];
+    if (o) openCollageModal(o);
     return;
   }
 
@@ -1560,19 +1567,20 @@ function renderSavedOutfits() {
   const byId = new Map(state.items.map((i) => [i.id, i]));
 
   list.innerHTML = favs
-    .slice(0, 12)
+    .slice(0, 20)
     .map((o) => {
       const pieces = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
       const hasLaundry = pieces.some((p) => p.in_laundry);
       return `
-        <div class="saved-outfit-row">
+        <div class="saved-outfit-row" data-open-saved-outfit="${esc(o.id)}">
           <div class="saved-thumbs">
             ${pieces.slice(0, 4).map((p) => `<img src="${esc(getItemImg(p))}" alt="" loading="lazy" />`).join('')}
           </div>
           <div class="saved-info">
             <strong>${esc(o.title)}</strong>
-            <span>${esc(o.occasion)}${hasLaundry ? ' · 🧺 часть в стирке' : ' · ✨ всё чистое'}</span>
+            <span>${esc(o.occasion || 'образ')}${o.weather_summary ? ` · ${esc(o.weather_summary)}` : ''}${hasLaundry ? ' · 🧺 часть в стирке' : ' · ✨ всё чистое'}</span>
           </div>
+          <span class="saved-outfit-chevron">›</span>
           <button type="button" class="icon-mini" data-del-outfit="${esc(o.id)}" title="Удалить">✕</button>
         </div>`;
     })
@@ -1581,16 +1589,433 @@ function renderSavedOutfits() {
 
 $('saved-outfits-list').addEventListener('click', async (e) => {
   const del = e.target.closest('[data-del-outfit]');
-  if (!del) return;
-  const id = del.dataset.delOutfit;
-  try {
-    await deleteOutfit(id);
-    state.outfits = state.outfits.filter((o) => o.id !== id);
-    renderSavedOutfits();
-    showToast('Убрала из любимых');
-  } catch (err) {
-    showToast('Ошибка: ' + err.message);
+  if (del) {
+    e.stopPropagation();
+    const id = del.dataset.delOutfit;
+    try {
+      await deleteOutfit(id);
+      state.outfits = state.outfits.filter((o) => o.id !== id);
+      renderSavedOutfits();
+      showToast('Убрала из любимых');
+    } catch (err) {
+      showToast('Ошибка: ' + err.message);
+    }
+    return;
   }
+  const row = e.target.closest('[data-open-saved-outfit]');
+  if (row) {
+    openSavedOutfitModal(row.dataset.openSavedOutfit);
+  }
+});
+
+// -------- SAVED OUTFIT VIEWER MODAL --------
+
+function openSavedOutfitModal(outfitId) {
+  const o = state.outfits.find((x) => x.id === outfitId);
+  if (!o) return;
+  const byId = new Map(state.items.map((i) => [i.id, i]));
+  const pieces = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
+  const colsClass = pieces.length === 2 ? 'cols-2' : '';
+  const hasLaundry = pieces.some((p) => p.in_laundry);
+
+  $('saved-outfit-modal-title').textContent = o.title || 'Сохранённый образ';
+  $('saved-outfit-modal-body').innerHTML = `
+    <div class="tag-list" style="margin:0 0 12px">
+      ${o.occasion ? `<span class="soft-tag rose">${esc(o.occasion)}</span>` : ''}
+      <span class="soft-tag ${hasLaundry ? '' : 'sage'}">${hasLaundry ? '🧺 часть вещей в стирке' : '✨ всё чистое'}</span>
+    </div>
+
+    ${
+      pieces.length
+        ? `<div class="collage-grid ${colsClass}" id="saved-modal-grid">
+            ${pieces
+              .map(
+                (p) => `
+              <div class="collage-item ${p.in_laundry ? 'in-laundry-tile' : ''}" data-saved-open-item="${esc(p.id)}">
+                <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" />
+                <span class="collage-role-pill">${esc(CAT_LABELS[p.category] || 'Вещь')}</span>
+                ${p.in_laundry ? `<span class="collage-laundry-tag">🧺 в стирке</span>` : ''}
+                <span class="collage-item-lbl">${esc(p.name)}</span>
+              </div>`
+              )
+              .join('')}
+          </div>`
+        : '<p class="muted-sm">Вещи из этого образа были удалены из шкафа.</p>'
+    }
+
+    ${o.weather_summary ? `<div class="outfit-weather-line">🌤️ ${esc(o.weather_summary)}</div>` : ''}
+    ${o.reason ? `<p class="outfit-why">${esc(o.reason)}</p>` : ''}
+
+    <div class="outfit-nav-bar" style="margin-top:12px">
+      <button type="button" class="btn btn-outline btn-sm flex-1" id="saved-mod-collage">🖼️ Сделать коллаж</button>
+      <button type="button" class="btn btn-soft btn-sm flex-1" id="saved-mod-edit">✨ Поменять вещи</button>
+    </div>
+    <div class="outfit-actions">
+      <button type="button" class="btn btn-primary btn-sm flex-1" id="saved-mod-wear">✓ Надела сегодня</button>
+      <button type="button" class="btn btn-danger-soft btn-sm" id="saved-mod-del">Удалить</button>
+    </div>
+  `;
+
+  $('saved-modal-grid')?.addEventListener('click', (ev) => {
+    const tile = ev.target.closest('[data-saved-open-item]');
+    if (!tile) return;
+    closeModal('outfit-modal');
+    openItemDetail(tile.dataset.savedOpenItem);
+  });
+
+  $('saved-mod-collage')?.addEventListener('click', () => {
+    openCollageModal({
+      title: o.title,
+      occasion: o.occasion,
+      item_ids: o.item_ids,
+      weather_fit: o.weather_summary || '',
+      why_it_works: o.reason || ''
+    });
+  });
+
+  $('saved-mod-edit')?.addEventListener('click', () => {
+    const cleanPieces = pieces.filter((p) => !p.in_laundry);
+    if (!pieces.length) return;
+    const loaded = {
+      title: o.title || 'Сохранённый образ',
+      item_ids: pieces.map((p) => p.id),
+      vibe_tags: [o.occasion || 'любимый', 'из сохранённых'],
+      constraint_badges: [],
+      weather_fit: o.weather_summary || '',
+      why_it_works: o.reason || '',
+      styling_tip: 'Нажми ↻ на любой вещи, чтобы заменить только её.'
+    };
+    state.swapTried = {};
+    state.outfitHistory.push(loaded);
+    state.outfitIndex = state.outfitHistory.length - 1;
+    renderOutfits();
+    closeModal('outfit-modal');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showToast(
+      cleanPieces.length < pieces.length
+        ? 'Открыла образ! Вещи в стирке можешь заменить кнопкой ↻'
+        : 'Открыла образ — нажимай ↻ на любой вещи ✨'
+    );
+  });
+
+  $('saved-mod-wear')?.addEventListener('click', async () => {
+    const btn = $('saved-mod-wear');
+    const cleanToWear = pieces.filter((p) => !p.in_laundry);
+    if (!cleanToWear.length) {
+      showToast('Все вещи этого образа сейчас в стирке 🧺');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const autoLaundered = state.isDemo ? [] : await markItemsWorn(cleanToWear);
+      const nowIso = new Date().toISOString();
+      cleanToWear.forEach((p) => {
+        p.wear_count = (p.wear_count || 0) + 1;
+        p.wears_since_wash = (p.wears_since_wash || 0) + 1;
+        p.last_worn_at = nowIso;
+        const maxW = Number(p.max_wears ?? 2);
+        if (maxW > 0 && p.wears_since_wash >= maxW) {
+          p.in_laundry = true;
+          p.laundry_since = nowIso;
+          if (state.isDemo) autoLaundered.push(p.name);
+        }
+      });
+      renderAll();
+      closeModal('outfit-modal');
+      showToast(
+        autoLaundered.length
+          ? `Отметила образ! 🧺 В стирку уехало: ${autoLaundered.join(', ')}`
+          : 'Отметила образ и обновила счётчик носок ✨',
+        3600
+      );
+    } catch (err) {
+      showToast('Ошибка: ' + err.message);
+      btn.disabled = false;
+    }
+  });
+
+  $('saved-mod-del')?.addEventListener('click', async () => {
+    try {
+      if (!state.isDemo) await deleteOutfit(o.id);
+      state.outfits = state.outfits.filter((x) => x.id !== o.id);
+      renderSavedOutfits();
+      closeModal('outfit-modal');
+      showToast('Убрала из любимых');
+    } catch (err) {
+      showToast('Ошибка: ' + err.message);
+    }
+  });
+
+  openModal('outfit-modal');
+}
+
+// -------- PINTEREST OUTFIT COLLAGE GENERATOR (1080x1350 PNG) --------
+
+let currentCollageBlob = null;
+let currentCollageFilename = 'atelier-outfit.png';
+
+function loadCanvasImage(src) {
+  return new Promise((resolve) => {
+    if (!src) { resolve(null); return; }
+    const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function drawTruncatedText(ctx, text, x, y, maxW) {
+  let s = String(text || '');
+  if (ctx.measureText(s).width <= maxW) {
+    ctx.fillText(s, x, y);
+    return;
+  }
+  while (s.length > 2 && ctx.measureText(s + '…').width > maxW) {
+    s = s.slice(0, -1);
+  }
+  ctx.fillText(s + '…', x, y);
+}
+
+function computeCollageRects(n, areaX, areaY, areaW, areaH, gap) {
+  const rects = [];
+  const rowLayout = (rows) => {
+    const rCount = rows.length;
+    const rowH = (areaH - gap * (rCount - 1)) / rCount;
+    rows.forEach((cols, rIdx) => {
+      const cardW = Math.min((areaW - gap * (cols - 1)) / cols, rowH * 0.86);
+      const totalRowW = cardW * cols + gap * (cols - 1);
+      const startX = areaX + (areaW - totalRowW) / 2;
+      const y = areaY + rIdx * (rowH + gap);
+      for (let cIdx = 0; cIdx < cols; cIdx++) {
+        rects.push({ x: startX + cIdx * (cardW + gap), y, w: cardW, h: rowH });
+      }
+    });
+  };
+
+  if (n === 1) rowLayout([1]);
+  else if (n === 2) rowLayout([2]);
+  else if (n === 3) rowLayout([2, 1]);
+  else if (n === 4) rowLayout([2, 2]);
+  else if (n === 5) rowLayout([2, 3]);
+  else if (n === 6) rowLayout([3, 3]);
+  else if (n === 7) rowLayout([3, 4]);
+  else rowLayout([4, Math.min(4, n - 4)]);
+
+  return rects;
+}
+
+async function generateOutfitCollageBlob(outfit) {
+  const byId = new Map(state.items.map((i) => [i.id, i]));
+  const pieces = (outfit.item_ids || []).map((id) => byId.get(id)).filter(Boolean).slice(0, 8);
+  if (!pieces.length) throw new Error('В образе нет вещей');
+
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Editorial warm milk-cream gradient background
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#FDF9F4');
+  bg.addColorStop(0.55, '#F8F1E8');
+  bg.addColorStop(1, '#F2EAE0');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle boutique frame
+  ctx.strokeStyle = 'rgba(117, 101, 93, 0.14)';
+  ctx.lineWidth = 2;
+  drawRoundedRectPath(ctx, 28, 28, W - 56, H - 56, 36);
+  ctx.stroke();
+
+  // Header: Atelier brand + title + weather/occasion subtitle
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#B1686F';
+  ctx.font = '600 22px Manrope, -apple-system, sans-serif';
+  ctx.fillText('ATELIER  ·  LOOKBOOK', W / 2, 86);
+
+  ctx.fillStyle = '#342A26';
+  ctx.font = '600 50px "Cormorant Garamond", Georgia, serif';
+  drawTruncatedText(ctx, outfit.title || 'Образ дня', W / 2, 144, W - 130);
+
+  const subLine = [outfit.occasion || state.occasion, outfit.weather_fit || outfit.weather_summary || '']
+    .filter(Boolean)
+    .join('  ·  ');
+  if (subLine) {
+    ctx.fillStyle = '#75655D';
+    ctx.font = '500 23px Manrope, -apple-system, sans-serif';
+    drawTruncatedText(ctx, subLine, W / 2, 186, W - 140);
+  }
+
+  // Load all garment images in parallel
+  const imgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
+
+  // Draw adaptive balanced grid of garment cards
+  const rects = computeCollageRects(pieces.length, 64, 222, W - 128, 960, 26);
+
+  pieces.forEach((p, idx) => {
+    const r = rects[idx];
+    const img = imgs[idx];
+    if (!r) return;
+
+    // Soft card shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(82, 58, 46, 0.12)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 10;
+    ctx.fillStyle = '#F7F3EE';
+    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
+    ctx.fill();
+    ctx.restore();
+
+    // Clipped image (cover crop)
+    ctx.save();
+    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
+    ctx.clip();
+    ctx.fillStyle = '#F7F3EE';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+
+    if (img && img.width && img.height) {
+      const scale = Math.max(r.w / img.width, r.h / img.height);
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      const dx = r.x + (r.w - dw) / 2;
+      const dy = r.y + (r.h - dh) / 2;
+      ctx.drawImage(img, dx, dy, dw, dh);
+    }
+
+    // Bottom frosted caption pill
+    const pillH = 48;
+    const pillPad = 14;
+    ctx.fillStyle = 'rgba(255, 253, 250, 0.9)';
+    drawRoundedRectPath(ctx, r.x + pillPad, r.y + r.h - pillH - pillPad, r.w - pillPad * 2, pillH, 14);
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#342A26';
+    ctx.font = '600 20px Manrope, -apple-system, sans-serif';
+    drawTruncatedText(ctx, p.name, r.x + r.w / 2, r.y + r.h - pillPad - 17, r.w - pillPad * 2 - 22);
+    ctx.restore();
+
+    // Delicate card border
+    ctx.strokeStyle = 'rgba(117, 101, 93, 0.12)';
+    ctx.lineWidth = 2;
+    drawRoundedRectPath(ctx, r.x, r.y, r.w, r.h, 24);
+    ctx.stroke();
+  });
+
+  // Footer: color palette swatches + names
+  const hexes = [...new Set(pieces.map((p) => p.color_hex).filter(Boolean))].slice(0, 6);
+  const colorNames = [...new Set(pieces.flatMap((p) => p.colors || []))].slice(0, 5);
+  const footY = 1236;
+
+  if (hexes.length) {
+    const dotR = 14;
+    const dotGap = 42;
+    const startX = W / 2 - ((hexes.length - 1) * dotGap) / 2;
+    hexes.forEach((hex, i) => {
+      const cx = startX + i * dotGap;
+      ctx.beginPath();
+      ctx.arc(cx, footY, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = hex;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(117, 101, 93, 0.28)';
+      ctx.stroke();
+    });
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#75655D';
+  ctx.font = '500 22px Manrope, -apple-system, sans-serif';
+  const paletteTxt = colorNames.length ? `Палитра: ${colorNames.join(' · ')}` : 'Собрано в Atelier';
+  drawTruncatedText(ctx, paletteTxt, W / 2, 1288, W - 140);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) reject(new Error('Не удалось собрать картинку'));
+        else resolve(blob);
+      },
+      'image/png',
+      0.95
+    );
+  });
+}
+
+async function openCollageModal(outfit) {
+  showToast('Собираю коллаж... 🖼️', 1500);
+  try {
+    const blob = await generateOutfitCollageBlob(outfit);
+    currentCollageBlob = blob;
+    const slug = (outfit.title || 'outfit')
+      .toLowerCase()
+      .replace(/[^a-zа-я0-9]+/gi, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 32) || 'outfit';
+    currentCollageFilename = `atelier-${slug}.png`;
+
+    const imgEl = $('collage-preview-img');
+    if (imgEl.dataset.objUrl) URL.revokeObjectURL(imgEl.dataset.objUrl);
+    const url = URL.createObjectURL(blob);
+    imgEl.dataset.objUrl = url;
+    imgEl.src = url;
+
+    openModal('collage-modal');
+  } catch (err) {
+    console.error(err);
+    showToast('Не удалось сделать коллаж: ' + (err.message || 'ошибка'), 3200);
+  }
+}
+
+$('collage-share-btn')?.addEventListener('click', async () => {
+  if (!currentCollageBlob) return;
+  const file = new File([currentCollageBlob], currentCollageFilename, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({
+        title: 'Мой образ из Atelier',
+        files: [file]
+      });
+      return;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+  // Fallback to direct download if Web Share API isn't available (e.g. desktop)
+  $('collage-download-btn')?.click();
+});
+
+$('collage-download-btn')?.addEventListener('click', () => {
+  if (!currentCollageBlob) return;
+  const url = URL.createObjectURL(currentCollageBlob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = currentCollageFilename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast('Коллаж скачан! 🖼️');
 });
 
 // -------- TAB 2: CLOSET --------
