@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#FBF7F2" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Atelier" />
+  <title>Atelier — Мой умный шкаф</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Loading screen -->
+    <div id="boot-screen" class="boot-screen">
+      <img src="./icon.svg" alt="Atelier" class="boot-logo" />
+      <h1 class="brand-serif">Atelier</h1>
+      <p class="muted">Открываю твой шкаф...</p>
+    </div>
+
+    <!-- Auth view -->
+    <section id="auth-view" class="auth-view hidden">
+      <div class="auth-card">
+        <img src="./icon.svg" alt="Atelier" class="auth-logo" />
+        <h1 class="brand-serif auth-title">Atelier</h1>
+        <p class="auth-sub">Уютный шкаф с ИИ-стилистом, погодой и стиркой — всегда в твоём телефоне</p>
+
+        <div class="seg-tabs" id="auth-mode-tabs">
+          <button type="button" class="seg-btn active" data-auth-mode="login">Войти</button>
+          <button type="button" class="seg-btn" data-auth-mode="signup">Создать аккаунт</button>
+        </div>
+
+        <form id="auth-form" class="auth-form">
+          <label class="field-label">
+            <span>Почта</span>
+            <input type="email" id="auth-email" autocomplete="email" placeholder="name@gmail.com" required />
+          </label>
+          <label class="field-label">
+            <span>Пароль</span>
+            <input type="password" id="auth-password" autocomplete="current-password" placeholder="Минимум 6 символов" minlength="6" required />
+          </label>
+          <div id="auth-error" class="form-error hidden"></div>
+          <div id="auth-info" class="form-info hidden"></div>
+          <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-lg">Войти в шкаф</button>
+          <button type="button" id="demo-mode-btn" class="btn btn-soft btn-sm full-w">👀 Посмотреть демо-шкаф</button>
+        </form>
+        <p class="auth-hint">Фото и образы хранятся в твоём личном закрытом облаке Supabase — ничего не пропадёт при смене телефона.</p>
+      </div>
+    </section>
+
+    <!-- Main authenticated app -->
+    <div id="main-app" class="main-app hidden">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <span class="brand-serif topbar-title">Atelier</span>
+          <span class="topbar-dot"></span>
+          <span id="topbar-subtitle" class="topbar-sub">мой шкаф</span>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="ai-status-pill" class="status-pill" title="Статус ИИ">
+            <span class="status-dot"></span>
+            <span id="ai-status-text">ИИ...</span>
+          </button>
+          <button type="button" id="settings-btn" class="icon-btn" aria-label="Настройки">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- AI key gentle setup banner (shown only if key missing) -->
+      <div id="ai-setup-banner" class="setup-banner hidden">
+        <div class="setup-banner-text">
+          <strong>Подключи Gemini API за 1 минуту</strong>
+          <span>Пока без ключа работает ручной шкаф, стирка, погода и вырезка фона. С ключом включится магия ИИ: авто-разбор фото, студийный каталог и стилист.</span>
+        </div>
+        <button type="button" id="open-ai-guide-btn" class="btn btn-soft btn-sm">Как?</button>
+      </div>
+
+      <main class="content-area">
+        <!-- TAB 1: TODAY OUTFITS -->
+        <section id="tab-today" class="tab-panel active">
+          <!-- Weather strip -->
+          <div class="weather-card" id="weather-card">
+            <div class="weather-top">
+              <div>
+                <button type="button" id="city-btn" class="city-pill">
+                  <span>📍</span>
+                  <span id="weather-city">Бат-Ям</span>
+                </button>
+                <div id="weather-desc" class="weather-desc">Загружаю погоду...</div>
+              </div>
+              <div class="weather-main-temp">
+                <span id="weather-icon" class="weather-icon">🌤️</span>
+                <span id="weather-temp" class="weather-temp">--°</span>
+              </div>
+            </div>
+            <div class="weather-timeline">
+              <div class="wt-slot"><span>Утром</span><strong id="wt-morning">--°</strong></div>
+              <div class="wt-slot"><span>Днём</span><strong id="wt-day">--°</strong></div>
+              <div class="wt-slot"><span>Вечером</span><strong id="wt-evening">--°</strong></div>
+            </div>
+            <div id="weather-advice" class="weather-advice"></div>
+          </div>
+
+          <!-- Occasion & Anchor controls -->
+          <div class="stylist-panel">
+            <div class="section-row">
+              <h2 class="section-title">Что надеть сегодня</h2>
+              <span id="clean-count-badge" class="micro-badge">0 чистых</span>
+            </div>
+
+            <div class="chip-scroll" id="occasion-chips">
+              <button type="button" class="pill-chip active" data-occasion="универ">🎓 Универ</button>
+              <button type="button" class="pill-chip" data-occasion="прогулка">🌿 Прогулка</button>
+              <button type="button" class="pill-chip" data-occasion="свидание">🕯️ Свидание</button>
+              <button type="button" class="pill-chip" data-occasion="дом">🧸 Уют</button>
+              <button type="button" class="pill-chip" data-occasion="выход">✨ Выход</button>
+            </div>
+
+            <div class="anchor-row">
+              <button type="button" id="pick-anchor-btn" class="anchor-picker-btn">
+                <span id="anchor-preview-slot" class="anchor-thumb-placeholder">＋</span>
+                <span id="anchor-label">Начать с конкретной вещи (необязательно)</span>
+              </button>
+              <button type="button" id="clear-anchor-btn" class="icon-mini hidden" aria-label="Убрать вещь">✕</button>
+            </div>
+
+            <input type="text" id="mood-input" class="soft-input" placeholder="Пожелание (напр.: хочу мягкий оверсайз, много ходить)" />
+
+            <button type="button" id="generate-outfits-btn" class="btn btn-primary btn-lg">
+              <span>✨ Подобрать аутфиты на день</span>
+            </button>
+          </div>
+
+          <!-- Generated outfits list -->
+          <div id="stylist-note-box" class="stylist-note hidden"></div>
+          <div id="outfits-container" class="outfits-list"></div>
+
+          <!-- Saved favorite outfits -->
+          <div id="saved-outfits-section" class="saved-section hidden">
+            <div class="section-row">
+              <h3 class="section-subtitle">💖 Сохранённые образы</h3>
+              <span id="saved-outfits-count" class="micro-badge">0</span>
+            </div>
+            <div id="saved-outfits-list" class="saved-outfits-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: CLOSET -->
+        <section id="tab-closet" class="tab-panel">
+          <div class="closet-header">
+            <div class="section-row">
+              <h2 class="section-title">Твой шкаф</h2>
+              <span id="closet-total-badge" class="micro-badge">0 вещей</span>
+            </div>
+            <div class="search-wrap">
+              <span class="search-ic">🔍</span>
+              <input type="search" id="closet-search" class="search-input" placeholder="Найти: белая футболка, джинсы, тёплое..." />
+            </div>
+            <div class="chip-scroll" id="category-chips">
+              <button type="button" class="pill-chip active" data-cat="all">Все</button>
+              <button type="button" class="pill-chip" data-cat="top">👕 Верх</button>
+              <button type="button" class="pill-chip" data-cat="bottom">👖 Низ</button>
+              <button type="button" class="pill-chip" data-cat="dress">👗 Платья</button>
+              <button type="button" class="pill-chip" data-cat="outerwear">🧥 Верхняя</button>
+              <button type="button" class="pill-chip" data-cat="shoes">👟 Обувь</button>
+              <button type="button" class="pill-chip" data-cat="bag">👜 Сумки</button>
+              <button type="button" class="pill-chip" data-cat="accessory">🧣 Детали</button>
+            </div>
+            <div class="chip-scroll sub-chips" id="closet-subfilters">
+              <button type="button" class="mini-chip active" data-sub="all">Все</button>
+              <button type="button" class="mini-chip" data-sub="clean">Только чистые</button>
+              <button type="button" class="mini-chip" data-sub="fav">⭐ Любимые</button>
+              <button type="button" class="mini-chip" data-sub="warm">❄️ Тёплое</button>
+              <button type="button" class="mini-chip" data-sub="light">☀️ Лёгкое</button>
+            </div>
+          </div>
+
+          <div id="closet-grid" class="closet-grid"></div>
+        </section>
+
+        <!-- TAB 3: LAUNDRY -->
+        <section id="tab-laundry" class="tab-panel">
+          <div class="section-row">
+            <div>
+              <h2 class="section-title">В стирке сейчас</h2>
+              <p class="section-caption">Вещи отсюда автоматически не попадают в подбор образов</p>
+            </div>
+            <span id="laundry-count-pill" class="micro-badge badge-warm">0</span>
+          </div>
+
+          <button type="button" id="clear-all-laundry-btn" class="btn btn-sage btn-lg hidden">
+            <span>🫧 Всё постирано — вернуть в шкаф</span>
+          </button>
+
+          <div id="laundry-grid" class="closet-grid"></div>
+        </section>
+
+        <!-- TAB 4: SHOPPING IDEAS (QUIET & SEPARATE) -->
+        <section id="tab-ideas" class="tab-panel">
+          <div class="section-row">
+            <div>
+              <h2 class="section-title">Идеи и поиск</h2>
+              <p class="section-caption">Тихая вкладка под твой вкус · приоритет ASOS</p>
+            </div>
+          </div>
+
+          <div class="seg-tabs" id="ideas-mode-tabs">
+            <button type="button" class="seg-btn active" data-ideas-mode="capsule_gaps">✨ Чего не хватает</button>
+            <button type="button" class="seg-btn" data-ideas-mode="search">🔎 Найти вещь</button>
+          </div>
+
+          <div id="ideas-gaps-box" class="ideas-box">
+            <p class="muted-sm">ИИ посмотрит на цвета и фасоны в твоём шкафу и подскажет 4–5 вещей, которые откроют максимум новых сочетаний.</p>
+            <button type="button" id="run-gaps-btn" class="btn btn-primary btn-md">✨ Разобрать пробелы в шкафу</button>
+          </div>
+
+          <div id="ideas-search-box" class="ideas-box hidden">
+            <div class="ideas-search-row">
+              <input type="text" id="ideas-query-input" class="soft-input" placeholder="Напр.: молочный кардиган оверсайз под джинсы" />
+              <button type="button" id="run-search-btn" class="btn btn-primary btn-md">Найти</button>
+            </div>
+          </div>
+
+          <div id="ideas-summary" class="stylist-note hidden"></div>
+          <div id="ideas-list" class="ideas-list"></div>
+
+          <!-- Saved wishlist -->
+          <div id="wishlist-section" class="saved-section hidden">
+            <div class="section-row">
+              <h3 class="section-subtitle">🤍 Мой вишлист</h3>
+              <span id="wishlist-count" class="micro-badge">0</span>
+            </div>
+            <div id="wishlist-list" class="ideas-list"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Floating Camera Add Button -->
+      <button type="button" id="fab-add" class="fab-add" aria-label="Добавить вещь">
+        <span class="fab-plus">＋</span>
+      </button>
+
+      <!-- Bottom Navigation Bar (4 clean tabs) -->
+      <nav class="bottom-nav" aria-label="Навигация">
+        <button type="button" class="nav-item active" data-tab="today">
+          <span class="nav-ic">✨</span>
+          <span class="nav-lbl">Сегодня</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="closet">
+          <span class="nav-ic">👗</span>
+          <span class="nav-lbl">Шкаф</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="laundry">
+          <span class="nav-ic">🧺</span>
+          <span class="nav-lbl">Стирка</span>
+          <span id="nav-laundry-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="ideas">
+          <span class="nav-ic">🛍️</span>
+          <span class="nav-lbl">Идеи</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Hidden file inputs for iPhone camera & photo library -->
+    <input type="file" id="input-camera" accept="image/*" capture="environment" class="hidden" />
+    <input type="file" id="input-gallery" accept="image/*" class="hidden" />
+
+    <!-- MODAL: Add Item / AI Photo Processing -->
+    <div id="add-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">Добавить вещь</h3>
+          <button type="button" class="icon-mini" data-close-modal="add-modal">✕</button>
+        </div>
+
+        <!-- Step A: Choose photo source -->
+        <div id="add-step-pick" class="add-pick-step">
+          <p class="muted-sm">Просто сфоткай вещь — я сама уберу фон, причешу свет и заполню карточку за тебя.</p>
+          <div class="pick-actions">
+            <button type="button" id="btn-take-photo" class="pick-big-btn primary">
+              <span class="pick-ic">📷</span>
+              <strong>Сфоткать сейчас</strong>
+              <span>Открыть камеру</span>
+            </button>
+            <button type="button" id="btn-choose-gallery" class="pick-big-btn">
+              <span class="pick-ic">🖼️</span>
+              <strong>Из галереи</strong>
+              <span>Выбрать фото</span>
+            </button>
+          </div>
+          <p class="micro-tip">Лайфхак: клади вещь на кровать или пол при дневном свете — даже если фон бардачный, я сделаю из этого чистый каталог ✨</p>
+        </div>
+
+        <!-- Step B: Processing & Quick Review -->
+        <div id="add-step-review" class="add-review-step hidden">
+          <div class="photo-preview-stage">
+            <img id="review-photo-img" alt="Предпросмотр" class="review-photo-img" />
+            <div id="photo-processing-overlay" class="photo-overlay hidden">
+              <div class="spinner"></div>
+              <span id="photo-processing-text">Превращаю фото в каталог...</span>
+            </div>
+            <div class="photo-mode-bar" id="photo-mode-bar">
+              <button type="button" class="photo-mode-btn active" data-pmode="studio">✨ Каталог</button>
+              <button type="button" class="photo-mode-btn" data-pmode="cutout">✂️ Вырезка</button>
+              <button type="button" class="photo-mode-btn" data-pmode="original">📷 Оригинал</button>
+            </div>
+          </div>
+
+          <div id="ai-analyze-status" class="inline-status hidden">
+            <div class="spinner-sm"></div>
+            <span>ИИ разбирает цвет, стиль и сезон...</span>
+          </div>
+
+          <div id="review-summary-card" class="review-summary-card">
+            <div class="review-title-row">
+              <span id="rev-color-dot" class="color-dot-lg"></span>
+              <div class="review-title-text">
+                <strong id="rev-name">Новая вещь</strong>
+                <span id="rev-meta" class="muted-xs">Определяю...</span>
+              </div>
+            </div>
+            <div id="rev-tags" class="tag-list"></div>
+            <p id="rev-note" class="review-note hidden"></p>
+
+            <!-- Optional 1 micro-question only when AI is genuinely unsure -->
+            <div id="rev-quick-q" class="quick-q-box hidden">
+              <span id="rev-quick-q-text" class="quick-q-text"></span>
+              <div id="rev-quick-q-opts" class="quick-q-opts"></div>
+            </div>
+          </div>
+
+          <!-- Collapsed optional manual tweak -->
+          <details class="tweak-details" id="rev-tweak-details">
+            <summary>Подправить вручную (если ИИ ошибся)</summary>
+            <div class="tweak-form">
+              <label class="field-label">
+                <span>Название</span>
+                <input type="text" id="rev-edit-name" />
+              </label>
+              <div class="two-col">
+                <label class="field-label">
+                  <span>Категория</span>
+                  <select id="rev-edit-category">
+                    <option value="top">👕 Верх</option>
+                    <option value="bottom">👖 Низ</option>
+                    <option value="dress">👗 Платье / комбинезон</option>
+                    <option value="outerwear">🧥 Верхняя одежда</option>
+                    <option value="shoes">👟 Обувь</option>
+                    <option value="bag">👜 Сумка</option>
+                    <option value="accessory">🧣 Аксессуар</option>
+                  </select>
+                </label>
+                <label class="field-label">
+                  <span>Теплота (1–5)</span>
+                  <select id="rev-edit-warmth">
+                    <option value="1">1 · Жара (26°+)</option>
+                    <option value="2">2 · Тепло (20–26°)</option>
+                    <option value="3">3 · Прохладно (14–20°)</option>
+                    <option value="4">4 · Холодно (8–14°)</option>
+                    <option value="5">5 · Мороз (&lt;8°)</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field-label">
+                <span>Заметка</span>
+                <input type="text" id="rev-edit-notes" placeholder="Например: любимая база" />
+              </label>
+            </div>
+          </details>
+
+          <div class="sheet-footer-actions">
+            <button type="button" id="btn-retake-photo" class="btn btn-soft">Другое фото</button>
+            <button type="button" id="btn-save-item" class="btn btn-primary flex-1">Положить в шкаф ✨</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Item Detail -->
+    <div id="item-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="detail-title" class="sheet-title">Вещь</h3>
+          <button type="button" class="icon-mini" data-close-modal="item-modal">✕</button>
+        </div>
+        <div id="detail-body"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: Anchor Item Picker -->
+    <div id="anchor-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">Вокруг какой вещи собрать лук?</h3>
+          <button type="button" class="icon-mini" data-close-modal="anchor-modal">✕</button>
+        </div>
+        <div id="anchor-picker-grid" class="mini-item-grid"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: Settings & City & AI Guide -->
+    <div id="settings-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">Настройки</h3>
+          <button type="button" class="icon-mini" data-close-modal="settings-modal">✕</button>
+        </div>
+        <div class="settings-body">
+          <div class="settings-block">
+            <div class="settings-block-title">📍 Город для погоды</div>
+            <div class="ideas-search-row">
+              <input type="text" id="settings-city-input" class="soft-input" placeholder="Бат-Ям, Тель-Авив, Холон..." />
+              <button type="button" id="settings-city-save" class="btn btn-primary btn-sm">Найти</button>
+            </div>
+            <button type="button" id="settings-geo-btn" class="btn btn-soft btn-sm full-w">🎯 Определить по геолокации</button>
+          </div>
+
+          <div class="settings-block">
+            <div class="settings-block-title">✨ ИИ-стилист (Gemini API)</div>
+            <div id="settings-ai-box" class="ai-status-box"></div>
+            <button type="button" id="recheck-ai-btn" class="btn btn-soft btn-sm full-w">🔄 Проверить подключение ИИ</button>
+          </div>
+
+          <div class="settings-block">
+            <div class="settings-block-title">☁️ Аккаунт</div>
+            <p id="settings-email" class="muted-sm"></p>
+            <button type="button" id="logout-btn" class="btn btn-danger-soft btn-sm full-w">Выйти из аккаунта</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

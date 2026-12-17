@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBF3EC"/>
+      <stop offset="55%" stop-color="#F4DFDF"/>
+      <stop offset="100%" stop-color="#E5ECE4"/>
+    </linearGradient>
+    <linearGradient id="rose" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D49297"/>
+      <stop offset="100%" stop-color="#B66E75"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="190" fill="#FFFDF9" opacity="0.72"/>
+  <!-- Boutique hanger -->
+  <path d="M256 132c0-20 15-34 33-34 17 0 30 13 30 29 0 15-10 24-25 32l-38 20v20"
+        fill="none" stroke="url(#rose)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 199L112 292c-14 9-8 31 9 31h270c17 0 23-22 9-31L256 199z"
+        fill="none" stroke="url(#rose)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Soft draped garment accent -->
+  <path d="M180 323h152v54c0 16-13 28-28 28H208c-15 0-28-12-28-28v-54z"
+        fill="#E5ECE4" stroke="#7E9A84" stroke-width="12" stroke-linejoin="round"/>
+  <!-- Little sparkle -->
+  <path d="M366 144l8 22 22 8-22 8-8 22-8-22-22-8 22-8z" fill="#C9858A"/>
+  <circle cx="152" cy="176" r="9" fill="#7E9A84" opacity="0.75"/>
+</svg>

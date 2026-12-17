@@ -1,0 +1,20 @@
+{
+  "name": "Atelier — Мой умный шкаф",
+  "short_name": "Atelier",
+  "description": "Личный Pinterest-шкаф с ИИ-стилистом, погодой, стиркой и идеями покупок",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FBF7F2",
+  "theme_color": "#FBF7F2",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
