@@ -16,21 +16,10 @@ import {
   saveOutfit,
   deleteOutfit,
   fetchProfile,
-  upsertProfile,
-  pingAI,
-  analyzeItemAI,
-  studioPhotoAI,
-  suggestOutfitsAI,
-  shopIdeasAI
+  upsertProfile
 } from './api.js';
 import { fetchWeather, searchCity, getBrowserLocation } from './weather.js';
-import {
-  compressPhoto,
-  base64ToBlob,
-  frameCatalogPhoto,
-  localCutoutStudio,
-  softPolishOriginal
-} from './studio.js';
+import { compressPhoto, softPolishOriginal } from './studio.js';
 
 // Register PWA Service Worker
 if ('serviceWorker' in navigator) {
@@ -56,6 +45,22 @@ const WARMTH_LABELS = {
   4: '🧥 Холодно (8–14°)',
   5: '❄️ Мороз (<8°)'
 };
+
+const WARMTH_SHORT = {
+  1: '☀️ Жара',
+  2: '🌤️ Тепло',
+  3: '🍃 Прохладно',
+  4: '🧥 Холодно',
+  5: '❄️ Мороз'
+};
+
+function getWearCounterBadge(it) {
+  const maxW = Number(it.max_wears ?? 2);
+  if (maxW <= 0 || it.in_laundry) return '';
+  const cur = Number(it.wears_since_wash || 0);
+  const left = Math.max(0, maxW - cur);
+  return `<span class="wear-pill ${left <= 1 ? 'due' : ''}" title="Надето после стирки: ${cur} из ${maxW}">${cur}/${maxW} 🫧</span>`;
+}
 
 const state = {
   user: null,
@@ -197,27 +202,25 @@ $('auth-form').addEventListener('submit', async (e) => {
 async function loadAllData() {
   if (!state.user) return;
   try {
-    const [profile, items, outfits, aiStatus] = await Promise.all([
+    const [profile, items, outfits] = await Promise.all([
       fetchProfile(state.user.id),
       fetchItems(),
-      fetchOutfits(),
-      pingAI()
+      fetchOutfits()
     ]);
 
     state.profile = profile;
     state.items = items;
     state.outfits = outfits;
-    state.hasAiKey = Boolean(aiStatus?.has_ai_key);
-    state.aiChecked = true;
 
-    // Resolve signed URLs for all closet photos in 1 batch
-    const paths = items.map((i) => i.image_path).filter(Boolean);
+    // Resolve signed URLs for closet photos that don't yet have polished_image_data
+    const paths = items
+      .filter((i) => !i.polished_image_data && i.image_path)
+      .map((i) => i.image_path);
     if (paths.length) {
       const urls = await resolveImageUrls(paths);
       Object.assign(state.imageUrls, urls);
     }
 
-    renderAiStatus();
     renderAll();
     loadWeather();
   } catch (err) {
@@ -250,31 +253,19 @@ async function loadWeather() {
 function renderAiStatus() {
   const pill = $('ai-status-pill');
   const text = $('ai-status-text');
-  const banner = $('ai-setup-banner');
-  const settingsBox = $('settings-ai-box');
-
-  if (state.hasAiKey) {
-    pill.className = 'status-pill ready';
-    text.textContent = 'ИИ готов';
-    banner.classList.add('hidden');
-    settingsBox.innerHTML =
-      `<strong style="color:var(--sage-deep)">🟢 Gemini API подключён</strong><br/>` +
-      `Работает авто-разбор фото, студийный каталог, стилист по погоде и умный поиск.`;
-  } else {
+  if (!pill || !text) return;
+  const qCount = state.items.filter((i) => i.needs_polish).length;
+  if (qCount > 0) {
     pill.className = 'status-pill warn';
-    text.textContent = 'Нужен ключ';
-    banner.classList.remove('hidden');
-    settingsBox.innerHTML =
-      `<strong style="color:var(--rose-deep)">🟡 Ключ Gemini API пока не добавлен</strong>` +
-      `<ol>` +
-      `<li>Открой <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> и нажми <b>Create API key</b> (бесплатно).</li>` +
-      `<li>Вставь его в секрет <code>GEMINI_API_KEY</code> в <a href="https://supabase.com/dashboard/project/ejvtqymqxwasdcsgnpwq/functions/secrets" target="_blank" rel="noopener">Supabase Secrets</a>.</li>` +
-      `<li>Нажми кнопку проверки ниже — ИИ сразу заработает!</li>` +
-      `</ol>`;
+    text.textContent = `🪄 В очереди: ${qCount}`;
+  } else {
+    pill.className = 'status-pill ready';
+    text.textContent = '✨ Шкаф готов';
   }
 }
 
 function renderAll() {
+  renderAiStatus();
   renderCounts();
   renderTodayMeta();
   renderOutfits();
@@ -380,123 +371,169 @@ $('clear-anchor-btn').addEventListener('click', () => {
   renderTodayMeta();
 });
 
-// Local fallback stylist when Gemini key is not yet configured
-function buildLocalFallbackOutfits(cleanItems) {
+// Smart color + weather + occasion stylist (100% local, instant, zero paid APIs!)
+const NEUTRAL_COLOR_HINTS = [
+  'бел', 'молоч', 'крем', 'беж', 'чёрн', 'черн', 'сер', 'графит',
+  'деним', 'голуб', 'синий', 'тёмно-син', 'коричн', 'шоколад', 'хаки', 'песоч', 'слонов', 'айвори', 'экрю'
+];
+
+function isNeutralItem(item) {
+  const cols = (item?.colors || []).map((c) => c.toLowerCase());
+  if (!cols.length) return true;
+  return cols.some((c) => NEUTRAL_COLOR_HINTS.some((n) => c.includes(n)));
+}
+
+function colorHarmonyScore(a, b) {
+  if (!a || !b) return 1;
+  const na = isNeutralItem(a);
+  const nb = isNeutralItem(b);
+  if (na && nb) return 3; // classic clean neutral combo
+  if (na || nb) return 4; // neutral + accent color = Pinterest gold
+  const ca = (a.colors || [])[0]?.toLowerCase() || '';
+  const cb = (b.colors || [])[0]?.toLowerCase() || '';
+  if (ca && ca === cb) return 3; // monochrome look
+  return 1;
+}
+
+function targetWarmthForWeather(w) {
+  const day = w?.dayTemp ?? 21;
+  if (day >= 26) return 1;
+  if (day >= 20) return 2;
+  if (day >= 14) return 3;
+  if (day >= 8) return 4;
+  return 5;
+}
+
+function scoreItemForToday(item, targetW, occasion, moodWords) {
+  let s = 10;
+  const diff = Math.abs((item.warmth || 2) - targetW);
+  s -= diff * 2.5;
+  if ((item.occasions || []).includes(occasion)) s += 4;
+  if (item.favorite) s += 1.5;
+  if ((item.wears_since_wash || 0) === 0) s += 1;
+  if (moodWords.length) {
+    const hay = [item.name, ...(item.styles || []), ...(item.colors || []), item.fit, item.notes]
+      .join(' ')
+      .toLowerCase();
+    for (const w of moodWords) {
+      if (hay.includes(w)) s += 5;
+    }
+  }
+  return s + Math.random() * 2;
+}
+
+function buildSmartOutfits(cleanItems) {
   const anchor = cleanItems.find((i) => i.id === state.anchorItemId);
-  const tops = cleanItems.filter((i) => i.category === 'top');
-  const bottoms = cleanItems.filter((i) => i.category === 'bottom');
-  const dresses = cleanItems.filter((i) => i.category === 'dress');
-  const outers = cleanItems.filter((i) => i.category === 'outerwear');
-  const shoes = cleanItems.filter((i) => i.category === 'shoes');
-  const bags = cleanItems.filter((i) => i.category === 'bag');
+  const targetW = targetWarmthForWeather(state.weather);
+  const dayTemp = state.weather?.dayTemp ?? 21;
+  const eveTemp = state.weather?.eveningTemp ?? dayTemp;
+  const rainProb = state.weather?.rainProb ?? 0;
+  const needOuter = eveTemp <= 19 || dayTemp <= 18 || rainProb >= 40;
+  const moodRaw = $('mood-input').value.trim().toLowerCase();
+  const moodWords = moodRaw.split(/[\s,]+/).filter((w) => w.length >= 3);
 
-  const temp = state.weather?.dayTemp ?? 21;
-  const needOuter = (state.weather?.eveningTemp ?? temp) <= 19;
+  const byScore = (arr) =>
+    arr
+      .map((it) => ({ it, sc: scoreItemForToday(it, targetW, state.occasion, moodWords) }))
+      .sort((a, b) => b.sc - a.sc)
+      .map((x) => x.it);
 
-  const pickRand = (arr, excludeId) => {
-    const f = arr.filter((x) => x.id !== excludeId);
-    return f.length ? f[Math.floor(Math.random() * f.length)] : null;
-  };
+  const tops = byScore(cleanItems.filter((i) => i.category === 'top'));
+  const bottoms = byScore(cleanItems.filter((i) => i.category === 'bottom'));
+  const dresses = byScore(cleanItems.filter((i) => i.category === 'dress'));
+  const outers = byScore(cleanItems.filter((i) => i.category === 'outerwear'));
+  const shoes = byScore(cleanItems.filter((i) => i.category === 'shoes'));
+  const bags = byScore(cleanItems.filter((i) => i.category === 'bag'));
 
   const outfits = [];
-  for (let k = 0; k < 2; k++) {
-    const ids = [];
-    if (anchor) ids.push(anchor.id);
+  const usedKeys = new Set();
+  const titles = [
+    `Идеально на ${state.occasion}`,
+    'Уютный вариант на день',
+    'Свежее сочетание из шкафа'
+  ];
+
+  const pickBestPaired = (pool, baseItems, fallbackIdx) => {
+    if (!pool.length) return null;
+    const ranked = pool
+      .map((cand) => ({
+        cand,
+        h: baseItems.reduce((acc, b) => acc + colorHarmonyScore(cand, b), 0) + Math.random()
+      }))
+      .sort((a, b) => b.h - a.h);
+    return ranked[fallbackIdx % ranked.length]?.cand || ranked[0].cand;
+  };
+
+  for (let k = 0; k < 3; k++) {
+    const pieces = [];
+    if (anchor) pieces.push(anchor);
 
     if (anchor?.category === 'dress') {
-      // already has main piece
-    } else if (!anchor && k === 1 && dresses.length) {
-      ids.push(dresses[0].id);
+      // dress is main
+    } else if (!anchor && k === 2 && dresses.length) {
+      pieces.push(dresses[0]);
     } else {
       if (!anchor || anchor.category !== 'top') {
         const t = tops[k % Math.max(1, tops.length)];
-        if (t && !ids.includes(t.id)) ids.push(t.id);
+        if (t && !pieces.includes(t)) pieces.push(t);
       }
       if (!anchor || anchor.category !== 'bottom') {
-        const b = bottoms[k % Math.max(1, bottoms.length)];
-        if (b && !ids.includes(b.id)) ids.push(b.id);
+        const b = pickBestPaired(bottoms, pieces, k);
+        if (b && !pieces.includes(b)) pieces.push(b);
       }
     }
 
     if (needOuter && outers.length) {
-      const o = outers[k % outers.length];
-      if (o && !ids.includes(o.id)) ids.push(o.id);
+      const o = pickBestPaired(outers, pieces, k);
+      if (o && !pieces.includes(o)) pieces.push(o);
     }
     if (shoes.length) {
-      const s = shoes[k % shoes.length];
-      if (s && !ids.includes(s.id)) ids.push(s.id);
+      const s = pickBestPaired(shoes, pieces, k);
+      if (s && !pieces.includes(s)) pieces.push(s);
     }
     if (bags.length) {
-      const bg = pickRand(bags, null);
-      if (bg && !ids.includes(bg.id)) ids.push(bg.id);
+      const bg = pickBestPaired(bags, pieces, k);
+      if (bg && !pieces.includes(bg)) pieces.push(bg);
     }
 
-    if (ids.length) {
+    const ids = pieces.map((p) => p.id);
+    const key = [...ids].sort().join('|');
+    if (ids.length && !usedKeys.has(key)) {
+      usedKeys.add(key);
+      const allColors = [...new Set(pieces.flatMap((p) => p.colors || []))].slice(0, 4);
+      const colorText = allColors.length
+        ? `Палитра: ${allColors.join(' + ')} — гармонично и без лишнего шума.`
+        : 'Собрано из твоих чистых вещей под повод и погоду.';
       outfits.push({
-        title: k === 0 ? 'Базовый образ на день' : 'Альтернативный вариант',
+        title: titles[outfits.length] || 'Образ на день',
         item_ids: ids,
-        vibe_tags: [state.occasion, needOuter ? 'со слоем на вечер' : 'лёгкий'],
+        vibe_tags: [state.occasion, needOuter ? 'со слоем на вечер' : 'комфортно', ...(allColors.slice(0, 1))],
         weather_fit: state.weather
-          ? `Учли ${state.weather.dayTemp}° днём и ${state.weather.eveningTemp}° вечером`
-          : 'Комфортно на каждый день',
-        why_it_works: 'Собрано из твоих чистых вещей (локальный режим — подключи Gemini API для глубокого стилиста по цветам и пропорциям).',
-        styling_tip: 'Подключи бесплатный Gemini API-ключ в Настройках, чтобы ИИ-стилист подбирал по оттенкам и трендам ✨'
+          ? `Днём ${dayTemp}°, вечером ${eveTemp}°${rainProb >= 35 ? ` · дождь ${rainProb}%` : ''}${needOuter ? ' — добавили верхний слой' : ''}`
+          : 'Подобрано под комфортную погоду',
+        why_it_works: colorText,
+        styling_tip: needOuter
+          ? 'Если днём станет жарко — верхний слой легко снять или накинуть на плечи.'
+          : 'Хочешь супер-кастомный образ? Просто напиши мне в чат — я подберу вручную ✨'
       });
     }
   }
   return outfits;
 }
 
-$('generate-outfits-btn').addEventListener('click', async () => {
+$('generate-outfits-btn').addEventListener('click', () => {
   const cleanItems = state.items.filter((i) => !i.in_laundry);
   if (cleanItems.length < 2) {
     showToast('Добавь хотя бы 2 чистые вещи в шкаф 📷', 3200);
     return;
   }
 
-  const btn = $('generate-outfits-btn');
-  btn.disabled = true;
-  btn.innerHTML = `<div class="spinner-sm" style="border-top-color:#fff"></div><span>Подбираю образы под погоду...</span>`;
-
-  try {
-    if (!state.hasAiKey) {
-      state.stylistNote = 'Работает базовый локальный подбор (без ключа Gemini API).';
-      state.generatedOutfits = buildLocalFallbackOutfits(cleanItems);
-      renderOutfits();
-      return;
-    }
-
-    const recentIds = state.outfits.slice(0, 3).map((o) => o.item_ids || []);
-    const res = await suggestOutfitsAI({
-      items: cleanItems,
-      weather: state.weather || { summary: 'Комфортная погода около 20°C' },
-      occasion: state.occasion,
-      anchor_item_id: state.anchorItemId,
-      mood: $('mood-input').value.trim(),
-      recent_outfit_item_ids: recentIds
-    });
-
-    if (res?.code === 'NO_API_KEY') {
-      state.hasAiKey = false;
-      renderAiStatus();
-      state.generatedOutfits = buildLocalFallbackOutfits(cleanItems);
-      renderOutfits();
-      return;
-    }
-    if (!res?.ok) throw new Error(res?.error || 'Не удалось подобрать образы');
-
-    state.stylistNote = res.stylist_note || '';
-    state.generatedOutfits = res.outfits || [];
-    renderOutfits();
-    if (!state.generatedOutfits.length) {
-      showToast('Маловато подходящих вещей — попробуй убрать фильтр или добавить ещё в шкаф');
-    }
-  } catch (err) {
-    showToast('Ошибка стилиста: ' + (err.message || 'попробуй ещё раз'), 3800);
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = `<span>✨ Подобрать аутфиты на день</span>`;
-  }
+  const unpolished = cleanItems.filter((i) => i.needs_polish).length;
+  state.stylistNote = state.weather
+    ? `${state.weather.city}: днём ${state.weather.dayTemp}°, вечером ${state.weather.eveningTemp}° · ${state.weather.advice}.${unpolished > 0 ? ` (${unpolished} вещей ещё в очереди — скажи мне «отполируй шкаф», чтобы я проставила все цвета и сезоны!)` : ''}`
+    : 'Собрала свежие сочетания из твоих чистых вещей.';
+  state.generatedOutfits = buildSmartOutfits(cleanItems);
+  renderOutfits();
 });
 
 function renderOutfits() {
@@ -614,24 +651,40 @@ $('outfits-container').addEventListener('click', async (e) => {
     try {
       const byId = new Map(state.items.map((i) => [i.id, i]));
       const pieces = o.item_ids.map((id) => byId.get(id)).filter(Boolean);
-      await markItemsWorn(pieces);
+      const autoLaundered = state.isDemo ? [] : await markItemsWorn(pieces);
+      const nowIso = new Date().toISOString();
       pieces.forEach((p) => {
         p.wear_count = (p.wear_count || 0) + 1;
-        p.last_worn_at = new Date().toISOString();
+        p.wears_since_wash = (p.wears_since_wash || 0) + 1;
+        p.last_worn_at = nowIso;
+        const maxW = Number(p.max_wears ?? 2);
+        if (maxW > 0 && p.wears_since_wash >= maxW) {
+          p.in_laundry = true;
+          p.laundry_since = nowIso;
+          if (state.isDemo) autoLaundered.push(p.name);
+        }
       });
-      const saved = await saveOutfit({
-        user_id: state.user.id,
-        title: o.title,
-        occasion: state.occasion,
-        item_ids: o.item_ids,
-        reason: o.why_it_works || '',
-        weather_summary: state.weather?.summary || '',
-        worn_date: new Date().toISOString().slice(0, 10),
-        favorite: false
-      });
-      state.outfits.unshift(saved);
+      if (!state.isDemo) {
+        const saved = await saveOutfit({
+          user_id: state.user.id,
+          title: o.title,
+          occasion: state.occasion,
+          item_ids: o.item_ids,
+          reason: o.why_it_works || '',
+          weather_summary: state.weather?.summary || '',
+          worn_date: nowIso.slice(0, 10),
+          favorite: false
+        });
+        state.outfits.unshift(saved);
+      }
+      renderAll();
       wearBtn.textContent = '✓ Отмечено!';
-      showToast('Крутой выбор! Отметила образ на сегодня ✨');
+      showToast(
+        autoLaundered.length
+          ? `Отметила образ! 🧺 В стирку уехало: ${autoLaundered.join(', ')}`
+          : 'Крутой выбор! Отметила образ и обновила счётчик носок ✨',
+        3600
+      );
     } catch (err) {
       showToast('Ошибка: ' + err.message);
       wearBtn.disabled = false;
@@ -774,11 +827,17 @@ function renderCloset() {
     .map((it) => {
       const img = getItemImg(it);
       const cat = CAT_LABELS[it.category] || 'Вещь';
+      const metaParts = [cat, ...(it.styles || []).slice(0, 1), ...(it.seasons || []).slice(0, 2)].filter(Boolean);
+      const colorsLabel = (it.colors || []).length
+        ? it.colors.join(' · ')
+        : it.needs_polish
+        ? 'цвета при разборе'
+        : 'цвет не указан';
+      const wearPill = getWearCounterBadge(it);
       return `
         <div class="item-card ${it.in_laundry ? 'is-laundry' : ''}" data-item-id="${esc(it.id)}">
           <div class="item-photo-box">
             <img src="${esc(img)}" alt="${esc(it.name)}" loading="lazy" />
-            <span class="card-color-dot" style="background:${esc(it.color_hex || '#D8C7BC')}"></span>
             <button type="button" class="card-laundry-btn ${it.in_laundry ? 'active' : ''}"
               data-toggle-laundry="${esc(it.id)}"
               title="${it.in_laundry ? 'Вернуть из стирки' : 'Отправить в стирку'}">🧺</button>
@@ -794,7 +853,15 @@ function renderCloset() {
             <div class="item-card-name">${it.favorite ? '⭐ ' : ''}${esc(it.name)}</div>
             <div class="item-card-meta">
               <span>${esc(it.subcategory || cat)}</span>
-              <span>${'●'.repeat(Math.min(5, it.warmth || 2))}</span>
+              <span>${esc(WARMTH_SHORT[it.warmth] || '')}</span>
+            </div>
+            ${metaParts.length > 1 ? `<div class="item-card-tags">${esc(metaParts.join(' · '))}</div>` : ''}
+            <div class="item-colors-bar">
+              <div class="item-colors-left">
+                <span class="color-swatch-xs" style="background:${esc(it.color_hex || '#D8C7BC')}"></span>
+                <span class="item-colors-txt">${esc(colorsLabel)}</span>
+              </div>
+              ${wearPill}
             </div>
           </div>
         </div>`;
@@ -820,17 +887,22 @@ async function handleToggleLaundry(id) {
   if (!it) return;
   const next = !it.in_laundry;
   const since = next ? new Date().toISOString() : null;
-  // Optimistic update
+  // Optimistic update (returning from laundry resets wear counter to 0!)
+  const prevWears = it.wears_since_wash || 0;
   it.in_laundry = next;
   it.laundry_since = since;
+  if (!next) it.wears_since_wash = 0;
   if (next && state.anchorItemId === id) state.anchorItemId = null;
   renderAll();
-  showToast(next ? `🧺 «${it.name}» уехала в стирку` : `✨ «${it.name}» снова в шкафу`);
+  showToast(next ? `🧺 «${it.name}» уехала в стирку` : `✨ «${it.name}» чистая, счётчик носок сброшен`);
   if (state.isDemo) return;
   try {
-    await updateItem(id, { in_laundry: next, laundry_since: since });
+    const patch = { in_laundry: next, laundry_since: since };
+    if (!next) patch.wears_since_wash = 0;
+    await updateItem(id, patch);
   } catch (err) {
     it.in_laundry = !next;
+    it.wears_since_wash = prevWears;
     renderAll();
     showToast('Не удалось обновить стирку: ' + err.message);
   }
@@ -892,6 +964,7 @@ $('clear-all-laundry-btn').addEventListener('click', async () => {
     state.items.forEach((i) => {
       i.in_laundry = false;
       i.laundry_since = null;
+      i.wears_since_wash = 0;
     });
     renderAll();
     showToast('🫧 Всё постирано и вернулось в шкаф!');
@@ -915,49 +988,99 @@ $('ideas-mode-tabs').addEventListener('click', (e) => {
   $('ideas-search-box').classList.toggle('hidden', state.ideasMode !== 'search');
 });
 
-async function runShopIdeas(mode, query = '') {
-  const listEl = $('ideas-list');
-  const sumEl = $('ideas-summary');
-  listEl.innerHTML = `<div class="inline-status"><div class="spinner-sm"></div><span>Подбираю идеи под твой стиль...</span></div>`;
-  sumEl.classList.add('hidden');
-
-  if (!state.hasAiKey) {
-    if (mode === 'search' && query) {
-      state.ideasSummary = 'Без ключа Gemini API собрала быстрые ссылки поиска по твоему запросу:';
-      state.ideasResults = [
-        {
-          title: query,
-          category: 'top',
-          color_hex: '#C88288',
-          why_fits_you: 'Прямой поиск по запросу в ASOS, Google Shopping и Pinterest.',
-          pairs_with_ids: [],
-          asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(query)}`,
-          google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(query)}`,
-          pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query + ' outfit')}`,
-          search_tags: ['поиск']
-        }
-      ];
-      renderIdeas();
-      return;
-    }
-    listEl.innerHTML = `<div class="empty-state"><div class="empty-ic">🔑</div><h3>Нужен Gemini API-ключ</h3><p>Подключи бесплатный ключ в Настройках, чтобы ИИ анализировал твой шкаф и подбирал вещи под твой вкус.</p></div>`;
+function runShopIdeas(mode, query = '') {
+  if (mode === 'search' && query) {
+    state.ideasSummary = `Быстрый поиск по запросу «${query}» в ASOS, Google и Pinterest:`;
+    state.ideasResults = [
+      {
+        title: query,
+        category: 'top',
+        color_hex: '#C88288',
+        why_fits_you: 'Открывает прямой поиск в ASOS, Google Shopping и подборку луков в Pinterest — можно сохранить в вишлист.',
+        pairs_with_ids: state.items.slice(0, 3).map((i) => i.id),
+        asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(query)}`,
+        google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(query)}`,
+        pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query + ' outfit')}`,
+        search_tags: ['поиск']
+      }
+    ];
+    renderIdeas();
     return;
   }
 
-  try {
-    const res = await shopIdeasAI({
-      mode,
-      query,
-      items: state.items,
-      stores: state.profile?.preferred_stores || ['ASOS']
-    });
-    if (!res?.ok) throw new Error(res?.error || 'Не удалось подобрать идеи');
-    state.ideasSummary = res.summary || '';
-    state.ideasResults = res.ideas || [];
-    renderIdeas();
-  } catch (err) {
-    listEl.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
-  }
+  // Smart local capsule gap analyzer based on actual closet items
+  const counts = { top: 0, bottom: 0, dress: 0, outerwear: 0, shoes: 0, bag: 0 };
+  state.items.forEach((i) => {
+    if (counts[i.category] !== undefined) counts[i.category]++;
+  });
+
+  const tops = state.items.filter((i) => i.category === 'top').slice(0, 2).map((i) => i.id);
+  const bottoms = state.items.filter((i) => i.category === 'bottom').slice(0, 2).map((i) => i.id);
+
+  const catalog = [
+    {
+      need: counts.outerwear < 2,
+      title: 'Молочный кардиган оверсайз',
+      category: 'outerwear',
+      color_hex: '#EDE4D7',
+      why_fits_you: 'Идеальный второй слой на прохладные вечера — связывает почти любой верх и низ в уютный Pinterest-образ.',
+      pairs_with_ids: [...tops, ...bottoms].slice(0, 4),
+      q: 'women cream oversized knit cardigan'
+    },
+    {
+      need: counts.bottom < 3,
+      title: 'Прямые светло-голубые джинсы',
+      category: 'bottom',
+      color_hex: '#89A6C4',
+      why_fits_you: 'Универсальная база в универ и на прогулку: дружит с футболками, свитшотами и рубашками.',
+      pairs_with_ids: tops,
+      q: 'women straight leg light blue jeans'
+    },
+    {
+      need: counts.top < 4,
+      title: 'Базовая белая плотная футболка',
+      category: 'top',
+      color_hex: '#F6F3EE',
+      why_fits_you: 'Не просвечивает, держит форму и работает и соло в жару, и нижним слоем под кардиган или куртку.',
+      pairs_with_ids: bottoms,
+      q: 'women white heavyweight cotton basic t-shirt'
+    },
+    {
+      need: counts.shoes < 2,
+      title: 'Кремовые минималистичные кеды',
+      category: 'shoes',
+      color_hex: '#EFE7DC',
+      why_fits_you: 'Удобно ходить целый день в универе, сочетаются и с джинсами, и с платьями.',
+      pairs_with_ids: [...bottoms, ...tops].slice(0, 3),
+      q: 'women cream minimalist leather sneakers'
+    },
+    {
+      need: counts.bag < 2,
+      title: 'Мягкая сумка-тоут на плечо (в универ)',
+      category: 'bag',
+      color_hex: '#C4A68F',
+      why_fits_you: 'Вмещает планшет и мелочи, выглядит аккуратно и подходит к любой нейтральной палитре.',
+      pairs_with_ids: [...tops, ...bottoms].slice(0, 3),
+      q: 'women soft beige shoulder tote bag everyday'
+    }
+  ];
+
+  const picked = catalog.filter((c) => c.need);
+  const finalList = (picked.length ? picked : catalog.slice(0, 3)).map((c) => ({
+    title: c.title,
+    category: c.category,
+    color_hex: c.color_hex,
+    why_fits_you: c.why_fits_you,
+    pairs_with_ids: c.pairs_with_ids,
+    asos_url: `https://www.asos.com/search/?q=${encodeURIComponent(c.q)}`,
+    google_url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(c.q)}`,
+    pinterest_url: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(c.q + ' outfit')}`,
+    search_tags: ['капсула']
+  }));
+
+  state.ideasSummary = `Посмотрела баланс твоего шкафа (${state.items.length} вещей) — вот что откроет максимум новых сочетаний на ASOS:`;
+  state.ideasResults = finalList;
+  renderIdeas();
 }
 
 $('run-gaps-btn').addEventListener('click', () => runShopIdeas('capsule_gaps'));
@@ -1084,13 +1207,13 @@ $('wishlist-list').addEventListener('click', (e) => {
   showToast('Убрала из вишлиста');
 });
 
-// -------- ADD ITEM FLOW (1-TAP AI MAGIC) --------
+// -------- ADD ITEM FLOW (PHOTO + AGENT NOTE ONLY) --------
 
 function openAddModal() {
   state.draft = null;
   $('add-step-pick').classList.remove('hidden');
   $('add-step-review').classList.add('hidden');
-  $('rev-tweak-details').open = false;
+  $('rev-agent-note').value = '';
   openModal('add-modal');
 }
 
@@ -1112,117 +1235,20 @@ $('input-gallery').addEventListener('change', (e) => {
   if (e.target.files?.[0]) startPhotoPipeline(e.target.files[0]);
 });
 
-function setPhotoPreviewMode(mode) {
+function setPhotoPreviewMode() {
   if (!state.draft) return;
-  state.draft.activePhotoMode = mode;
-  document.querySelectorAll('[data-pmode]').forEach((b) =>
-    b.classList.toggle('active', b.dataset.pmode === mode)
-  );
-  const blob =
-    mode === 'cutout'
-      ? state.draft.cutoutBlob || state.draft.originalBlob
-      : state.draft.originalBlob;
-
+  const blob = state.draft.originalBlob;
   if (state.draft.previewUrl) URL.revokeObjectURL(state.draft.previewUrl);
   state.draft.previewUrl = URL.createObjectURL(blob);
   $('review-photo-img').src = state.draft.previewUrl;
 }
-
-$('photo-mode-bar').addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-pmode]');
-  if (!btn || !state.draft) return;
-  const mode = btn.dataset.pmode;
-
-  if (mode === 'cutout' && !state.draft.cutoutBlob) {
-    $('photo-processing-overlay').classList.remove('hidden');
-    $('photo-processing-text').textContent = 'Вырезаю фон на устройстве...';
-    state.draft.cutoutBlob = await localCutoutStudio(state.draft.rawCompressed.blob, (txt) => {
-      $('photo-processing-text').textContent = txt;
-    });
-    $('photo-processing-overlay').classList.add('hidden');
-  }
-  setPhotoPreviewMode(mode);
-});
-
-function renderDraftSummary() {
-  const m = state.draft?.meta;
-  if (!m) return;
-  $('rev-color-dot').style.background = m.color_hex || '#D8C7BC';
-  $('rev-name').textContent = m.name || 'Новая вещь';
-  $('rev-meta').textContent = `${CAT_LABELS[m.category] || 'Вещь'} · ${m.subcategory || m.fit || ''} · ${WARMTH_LABELS[m.warmth] || ''}`;
-
-  const tags = [
-    ...(m.colors || []).map((c) => ({ t: c, cls: '' })),
-    ...(m.styles || []).map((s) => ({ t: s, cls: 'rose' })),
-    ...(m.seasons || []).map((s) => ({ t: s, cls: 'sage' }))
-  ];
-  $('rev-tags').innerHTML = tags
-    .slice(0, 8)
-    .map((x) => `<span class="soft-tag ${x.cls}">${esc(x.t)}</span>`)
-    .join('');
-
-  if (m.notes) {
-    $('rev-note').textContent = `💡 ${m.notes}`;
-    $('rev-note').classList.remove('hidden');
-  } else {
-    $('rev-note').classList.add('hidden');
-  }
-
-  // Sync manual tweak inputs
-  $('rev-edit-name').value = m.name || '';
-  $('rev-edit-category').value = m.category || 'top';
-  $('rev-edit-warmth').value = String(m.warmth || 2);
-  $('rev-edit-notes').value = m.notes || '';
-
-  // Optional single micro-question
-  const qBox = $('rev-quick-q');
-  if (m.quick_question && m.quick_question.question && Array.isArray(m.quick_question.options)) {
-    $('rev-quick-q-text').textContent = `❓ ${m.quick_question.question}`;
-    $('rev-quick-q-opts').innerHTML = m.quick_question.options
-      .map((opt, idx) => `<button type="button" class="pill-chip" data-qq-opt="${idx}">${esc(opt.label)}</button>`)
-      .join('');
-    qBox.classList.remove('hidden');
-  } else {
-    qBox.classList.add('hidden');
-  }
-}
-
-$('rev-quick-q-opts').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-qq-opt]');
-  if (!btn || !state.draft?.meta?.quick_question) return;
-  const q = state.draft.meta.quick_question;
-  const opt = q.options[Number(btn.dataset.qqOpt)];
-  if (!opt) return;
-
-  if (q.field === 'warmth') state.draft.meta.warmth = Number(opt.value) || state.draft.meta.warmth;
-  else if (q.field === 'fit') state.draft.meta.fit = String(opt.value);
-  else if (q.field === 'occasions') {
-    state.draft.meta.occasions = Array.isArray(opt.value) ? opt.value : [String(opt.value)];
-  }
-  state.draft.meta.quick_question = null;
-  renderDraftSummary();
-  showToast('Учла ✨');
-});
-
-// Keep manual tweaks synced to draft
-['rev-edit-name', 'rev-edit-category', 'rev-edit-warmth', 'rev-edit-notes'].forEach((id) => {
-  $(id).addEventListener('input', () => {
-    if (!state.draft?.meta) return;
-    state.draft.meta.name = $('rev-edit-name').value.trim() || 'Новая вещь';
-    state.draft.meta.category = $('rev-edit-category').value;
-    state.draft.meta.warmth = Number($('rev-edit-warmth').value) || 2;
-    state.draft.meta.notes = $('rev-edit-notes').value.trim();
-    $('rev-name').textContent = state.draft.meta.name;
-    $('rev-meta').textContent = `${CAT_LABELS[state.draft.meta.category]} · ${WARMTH_LABELS[state.draft.meta.warmth]}`;
-  });
-});
 
 async function startPhotoPipeline(file) {
   $('add-step-pick').classList.add('hidden');
   $('add-step-review').classList.remove('hidden');
   $('photo-processing-overlay').classList.remove('hidden');
   $('photo-processing-text').textContent = 'Готовлю фото для очереди...';
-  $('ai-analyze-status').classList.add('hidden');
+  $('rev-agent-note').value = '';
   $('btn-save-item').disabled = true;
 
   try {
@@ -1231,33 +1257,12 @@ async function startPhotoPipeline(file) {
 
     state.draft = {
       originalBlob: polishedOriginal,
-      rawCompressed: compressed,
       rawForPolish: compressed.base64,
-      cutoutBlob: null,
-      activePhotoMode: 'original',
-      previewUrl: null,
-      meta: {
-        name: 'В очереди на разбор',
-        category: 'top',
-        subcategory: 'ждёт разбора',
-        colors: [],
-        color_hex: '#C88288',
-        styles: [],
-        seasons: [],
-        warmth: 2,
-        occasions: ['универ', 'прогулка'],
-        comfort: 4,
-        fit: '',
-        notes: '',
-        quick_question: null
-      }
+      previewUrl: null
     };
 
-    setPhotoPreviewMode('original');
+    setPhotoPreviewMode();
     $('photo-processing-overlay').classList.add('hidden');
-    $('rev-tweak-details').open = false;
-    renderDraftSummary();
-    $('rev-meta').textContent = 'Я сама дам название, категорию, температуру и уберу вешалку';
     $('btn-save-item').disabled = false;
   } catch (err) {
     $('photo-processing-overlay').classList.add('hidden');
@@ -1270,40 +1275,36 @@ $('btn-save-item').addEventListener('click', async () => {
   if (!state.draft || !state.user) return;
   const btn = $('btn-save-item');
   btn.disabled = true;
-  btn.textContent = 'Сохраняю в очередь...';
+  btn.textContent = 'Отправляю в очередь...';
 
   try {
-    const mode = state.draft.activePhotoMode;
-    const chosenBlob =
-      mode === 'cutout'
-        ? state.draft.cutoutBlob || state.draft.originalBlob
-        : state.draft.originalBlob;
-
+    const chosenBlob = state.draft.originalBlob;
     const itemId = crypto.randomUUID();
-    const m = state.draft.meta;
-    const finalName = m.name || 'В очереди на разбор';
+    const agentNote = $('rev-agent-note').value.trim();
 
     if (state.isDemo) {
       const demoItem = {
         id: itemId,
         user_id: 'demo-user',
-        name: finalName,
-        category: m.category || 'top',
-        subcategory: m.subcategory || '',
-        colors: m.colors || [],
-        color_hex: m.color_hex || '#D8C7BC',
-        styles: m.styles || [],
-        seasons: m.seasons || [],
-        warmth: Number(m.warmth) || 2,
-        occasions: m.occasions || [],
-        comfort: Number(m.comfort) || 4,
-        fit: m.fit || '',
-        notes: m.notes || '',
+        name: 'В очереди на разбор',
+        category: 'top',
+        subcategory: '',
+        colors: [],
+        color_hex: '#C88288',
+        styles: [],
+        seasons: [],
+        warmth: 2,
+        occasions: ['универ', 'прогулка'],
+        comfort: 4,
+        fit: '',
+        notes: agentNote,
         image_path: itemId,
         needs_polish: true,
         in_laundry: false,
         favorite: false,
-        wear_count: 0
+        wear_count: 0,
+        wears_since_wash: 0,
+        max_wears: 2
       };
       state.imageUrls[itemId] = URL.createObjectURL(chosenBlob);
       state.items.unshift(demoItem);
@@ -1318,21 +1319,23 @@ $('btn-save-item').addEventListener('click', async () => {
     const created = await createItem({
       id: itemId,
       user_id: state.user.id,
-      name: finalName,
-      category: m.category || 'top',
-      subcategory: m.subcategory || '',
-      colors: m.colors || [],
-      color_hex: m.color_hex || '#D8C7BC',
-      styles: m.styles || [],
-      seasons: m.seasons || [],
-      warmth: Number(m.warmth) || 2,
-      occasions: m.occasions || [],
-      comfort: Number(m.comfort) || 4,
-      fit: m.fit || '',
-      notes: m.notes || '',
+      name: 'В очереди на разбор',
+      category: 'top',
+      subcategory: '',
+      colors: [],
+      color_hex: '#C88288',
+      styles: [],
+      seasons: [],
+      warmth: 2,
+      occasions: ['универ', 'прогулка'],
+      comfort: 4,
+      fit: '',
+      notes: agentNote,
       image_path: imagePath,
       needs_polish: true,
-      raw_photo_b64: state.draft.rawForPolish || null
+      raw_photo_b64: state.draft.rawForPolish || null,
+      wears_since_wash: 0,
+      max_wears: 2
     });
 
     // Immediate local object URL so UI updates without extra delay
@@ -1345,7 +1348,7 @@ $('btn-save-item').addEventListener('click', async () => {
     showToast('Не удалось сохранить: ' + (err.message || 'ошибка'), 4000);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'В очередь на разбор ✨';
+    btn.textContent = 'Отправить в очередь ✨';
   }
 });
 
@@ -1371,7 +1374,24 @@ function openItemDetail(itemId) {
       ${tags.map((x) => `<span class="soft-tag ${x.cls}">${esc(x.t)}</span>`).join('')}
     </div>
     ${it.notes ? `<p class="muted-sm">💡 ${esc(it.notes)}</p>` : ''}
-    <p class="muted-xs">Надевала раз: ${it.wear_count || 0}${it.in_laundry ? ` · 🧺 в стирке (${formatDaysAgo(it.laundry_since)})` : ' · ✨ чистая'}${it.needs_polish ? ' · 🪄 в очереди на ретушь' : it.polished_image_data ? ' · 💎 студийная ретушь' : ''}</p>
+    ${(() => {
+      const maxW = Number(it.max_wears ?? 2);
+      const curW = Number(it.wears_since_wash || 0);
+      const left = Math.max(0, maxW - curW);
+      if (maxW <= 0) {
+        return `<div class="detail-wear-box">
+          <div><strong>Всего надевала: ${it.wear_count || 0} раз</strong><span>Не требует авто-стирки</span></div>
+          <button type="button" class="btn btn-soft btn-sm" id="det-wear-plus">+1 носка</button>
+        </div>`;
+      }
+      return `<div class="detail-wear-box">
+        <div>
+          <strong>До стирки: ${curW} из ${maxW} ${it.in_laundry ? '(уже в стирке 🧺)' : `· осталось ${left}`}</strong>
+          <span>Всего надевала: ${it.wear_count || 0} раз${it.needs_polish ? ' · 🪄 в очереди' : it.polished_image_data ? ' · 💎 ретушь готова' : ''}</span>
+        </div>
+        ${!it.in_laundry ? `<button type="button" class="btn btn-primary btn-sm" id="det-wear-plus">👗 +1 носка</button>` : ''}
+      </div>`;
+    })()}
 
     <div class="detail-actions">
       <button type="button" class="btn ${it.in_laundry ? 'btn-sage' : 'btn-soft'} btn-sm" id="det-laundry-btn">
@@ -1383,7 +1403,7 @@ function openItemDetail(itemId) {
     </div>
 
     <button type="button" class="btn btn-soft btn-sm full-w" id="det-polish-btn" style="margin-bottom:8px">
-      ${it.needs_polish ? '🪄 Уже в очереди на ретушь (убрать)' : '🪄 Отправить в очередь на ретушь'}
+      ${it.needs_polish ? '🪄 Уже в очереди на разбор и ретушь (убрать)' : '🪄 Отправить в очередь на разбор и ретушь'}
     </button>
 
     ${
@@ -1417,6 +1437,29 @@ function openItemDetail(itemId) {
             </select>
           </label>
         </div>
+        <div class="two-col">
+          <label class="field-label">
+            <span>Цвета (через запятую)</span>
+            <input type="text" id="det-edit-colors" value="${esc((it.colors || []).join(', '))}" placeholder="молочный, бежевый" />
+          </label>
+          <label class="field-label">
+            <span>Носок до стирки</span>
+            <select id="det-edit-maxwears">
+              ${[
+                [1, '1 раз (футболка/майка)'],
+                [2, '2 раза (рубашка/платье)'],
+                [3, '3 раза (худи/свитер)'],
+                [4, '4 раза'],
+                [5, '5 раз (джинсы/брюки)'],
+                [10, '10 раз'],
+                [15, '15 раз (куртка/пальто)'],
+                [0, 'Не стирать (обувь/сумка)']
+              ]
+                .map(([val, lbl]) => `<option value="${val}" ${Number(it.max_wears ?? 2) === val ? 'selected' : ''}>${lbl}</option>`)
+                .join('')}
+            </select>
+          </label>
+        </div>
         <label class="field-label">
           <span>Заметка</span>
           <input type="text" id="det-edit-notes" value="${esc(it.notes || '')}" />
@@ -1427,6 +1470,46 @@ function openItemDetail(itemId) {
 
     <button type="button" class="btn btn-danger-soft btn-sm full-w" id="det-delete-btn">Удалить вещь из шкафа</button>
   `;
+
+  $('det-wear-plus')?.addEventListener('click', async () => {
+    const btn = $('det-wear-plus');
+    btn.disabled = true;
+    const nowIso = new Date().toISOString();
+    const maxW = Number(it.max_wears ?? 2);
+    const nextWearCount = (it.wear_count || 0) + 1;
+    const nextSinceWash = (it.wears_since_wash || 0) + 1;
+    const shouldWash = maxW > 0 && nextSinceWash >= maxW;
+
+    it.wear_count = nextWearCount;
+    it.wears_since_wash = nextSinceWash;
+    it.last_worn_at = nowIso;
+    if (shouldWash) {
+      it.in_laundry = true;
+      it.laundry_since = nowIso;
+    }
+    renderAll();
+    openItemDetail(it.id);
+    showToast(
+      shouldWash
+        ? `🧺 «${it.name}» достигла ${nextSinceWash}/${maxW} и сама уехала в стирку!`
+        : `👗 Отметила носку (${nextSinceWash}/${maxW > 0 ? maxW : '∞'})`
+    );
+    if (state.isDemo) return;
+    try {
+      const patch = {
+        wear_count: nextWearCount,
+        wears_since_wash: nextSinceWash,
+        last_worn_at: nowIso
+      };
+      if (shouldWash) {
+        patch.in_laundry = true;
+        patch.laundry_since = nowIso;
+      }
+      await updateItem(it.id, patch);
+    } catch (err) {
+      showToast('Ошибка: ' + err.message);
+    }
+  });
 
   $('det-laundry-btn').addEventListener('click', async () => {
     await handleToggleLaundry(it.id);
@@ -1489,12 +1572,25 @@ function openItemDetail(itemId) {
   });
 
   $('det-save-edit').addEventListener('click', async () => {
+    const colorsArr = $('det-edit-colors')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const patch = {
       name: $('det-edit-name').value.trim() || it.name,
       category: $('det-edit-cat').value,
       warmth: Number($('det-edit-warmth').value) || it.warmth,
+      colors: colorsArr,
+      max_wears: Number($('det-edit-maxwears').value),
       notes: $('det-edit-notes').value.trim()
     };
+    if (state.isDemo) {
+      Object.assign(it, patch);
+      renderAll();
+      openItemDetail(it.id);
+      showToast('Обновила карточку ✨');
+      return;
+    }
     try {
       const updated = await updateItem(it.id, patch);
       Object.assign(it, updated);
@@ -1533,8 +1629,19 @@ function openSettings() {
 }
 
 $('settings-btn').addEventListener('click', openSettings);
-$('ai-status-pill').addEventListener('click', openSettings);
-$('open-ai-guide-btn').addEventListener('click', openSettings);
+$('ai-status-pill').addEventListener('click', () => {
+  const qCount = state.items.filter((i) => i.needs_polish).length;
+  if (qCount > 0) {
+    state.closetSub = 'polish';
+    document.querySelectorAll('[data-sub]').forEach((b) =>
+      b.classList.toggle('active', b.dataset.sub === 'polish')
+    );
+    switchTab('closet');
+    renderCloset();
+  } else {
+    openSettings();
+  }
+});
 $('city-btn').addEventListener('click', openSettings);
 
 $('settings-city-save').addEventListener('click', async () => {
@@ -1575,16 +1682,6 @@ $('settings-geo-btn').addEventListener('click', async () => {
   } catch {
     showToast('Не удалось получить геолокацию (проверь доступ в Safari)');
   }
-});
-
-$('recheck-ai-btn').addEventListener('click', async () => {
-  const btn = $('recheck-ai-btn');
-  btn.disabled = true;
-  const st = await pingAI();
-  state.hasAiKey = Boolean(st?.has_ai_key);
-  renderAiStatus();
-  showToast(state.hasAiKey ? '🟢 ИИ-стилист подключён!' : '🟡 Ключ пока не найден в Supabase Secrets');
-  btn.disabled = false;
 });
 
 $('logout-btn').addEventListener('click', async () => {
@@ -1628,11 +1725,11 @@ function enterDemoMode() {
   const dressPath = '<path d="M158 110 L185 110 Q200 135 215 110 L242 110 L256 185 L295 375 L105 375 L144 185 Z"/>';
 
   state.items = [
-    { id: 'demo-1', name: 'Молочная базовая футболка', category: 'top', subcategory: 'футболка', colors: ['молочный'], color_hex: '#F6F1E7', styles: ['базовый', 'кэжуал'], seasons: ['лето', 'весна', 'осень'], warmth: 2, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'свободный', notes: 'Дружит с любыми джинсами и кардиганом', image_path: 'demo-1', in_laundry: false, favorite: true, wear_count: 4 },
-    { id: 'demo-2', name: 'Прямые голубые джинсы', category: 'bottom', subcategory: 'джинсы', colors: ['голубой', 'деним'], color_hex: '#89A6C4', styles: ['базовый', 'универ'], seasons: ['весна', 'осень', 'зима'], warmth: 3, occasions: ['универ', 'прогулка'], comfort: 4, fit: 'прямой', notes: 'Универсальная посадка на каждый день', image_path: 'demo-2', in_laundry: false, favorite: true, wear_count: 6 },
-    { id: 'demo-3', name: 'Шалфейный кардиган оверсайз', category: 'outerwear', subcategory: 'кардиган', colors: ['шалфей'], color_hex: '#97B09B', styles: ['уютный', 'кэжуал'], seasons: ['весна', 'осень', 'зима'], warmth: 3, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'оверсайз', notes: 'Спасает от вечернего ветра', image_path: 'demo-3', in_laundry: false, favorite: false, wear_count: 3 },
-    { id: 'demo-4', name: 'Кремовые кеды', category: 'shoes', subcategory: 'кеды', colors: ['кремовый'], color_hex: '#EDE4D7', styles: ['базовый', 'удобно'], seasons: ['лето', 'весна', 'осень'], warmth: 2, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'стандарт', notes: 'Можно ходить целый день без усталости', image_path: 'demo-4', in_laundry: false, favorite: true, wear_count: 9 },
-    { id: 'demo-5', name: 'Пыльно-розовое платье миди', category: 'dress', subcategory: 'платье', colors: ['пыльно-розовый'], color_hex: '#D6A4A8', styles: ['романтичный'], seasons: ['лето', 'весна'], warmth: 1, occasions: ['свидание', 'выход'], comfort: 4, fit: 'приталенный', notes: 'Красиво с кедами или кардиганом', image_path: 'demo-5', in_laundry: true, laundry_since: new Date(Date.now() - 86400000).toISOString(), favorite: true, wear_count: 2 }
+    { id: 'demo-1', name: 'Молочная базовая футболка', category: 'top', subcategory: 'футболка', colors: ['молочный'], color_hex: '#F6F1E7', styles: ['база', 'кэжуал'], seasons: ['лето', 'весна', 'осень'], warmth: 2, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'свободный', notes: 'Дружит с любыми джинсами и кардиганом', image_path: 'demo-1', in_laundry: false, favorite: true, wear_count: 4, wears_since_wash: 0, max_wears: 1 },
+    { id: 'demo-2', name: 'Прямые голубые джинсы', category: 'bottom', subcategory: 'джинсы', colors: ['голубой', 'деним'], color_hex: '#89A6C4', styles: ['база', 'универ'], seasons: ['весна', 'осень', 'зима'], warmth: 3, occasions: ['универ', 'прогулка'], comfort: 4, fit: 'прямой', notes: 'Универсальная посадка на каждый день', image_path: 'demo-2', in_laundry: false, favorite: true, wear_count: 6, wears_since_wash: 2, max_wears: 5 },
+    { id: 'demo-3', name: 'Шалфейный кардиган оверсайз', category: 'outerwear', subcategory: 'кардиган', colors: ['шалфей'], color_hex: '#97B09B', styles: ['уютный', 'кэжуал'], seasons: ['весна', 'осень', 'зима'], warmth: 3, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'оверсайз', notes: 'Спасает от вечернего ветра', image_path: 'demo-3', in_laundry: false, favorite: false, wear_count: 3, wears_since_wash: 1, max_wears: 3 },
+    { id: 'demo-4', name: 'Кремовые кеды', category: 'shoes', subcategory: 'кеды', colors: ['кремовый'], color_hex: '#EDE4D7', styles: ['база', 'удобно'], seasons: ['лето', 'весна', 'осень'], warmth: 2, occasions: ['универ', 'прогулка'], comfort: 5, fit: 'стандарт', notes: 'Можно ходить целый день без усталости', image_path: 'demo-4', in_laundry: false, favorite: true, wear_count: 9, wears_since_wash: 0, max_wears: 0 },
+    { id: 'demo-5', name: 'Пыльно-розовое платье миди', category: 'dress', subcategory: 'платье', colors: ['пыльно-розовый'], color_hex: '#D6A4A8', styles: ['романтичный'], seasons: ['лето', 'весна'], warmth: 1, occasions: ['свидание', 'выход'], comfort: 4, fit: 'приталенный', notes: 'Красиво с кедами или кардиганом', image_path: 'demo-5', in_laundry: true, laundry_since: new Date(Date.now() - 86400000).toISOString(), favorite: true, wear_count: 2, wears_since_wash: 2, max_wears: 2 }
   ];
 
   state.imageUrls = {

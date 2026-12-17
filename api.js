@@ -124,7 +124,7 @@ export async function resolveImageUrls(paths) {
 // -------- Wardrobe Items --------
 
 const ITEM_COLUMNS =
-  'id, user_id, name, category, subcategory, colors, color_hex, styles, seasons, warmth, occasions, comfort, fit, notes, image_path, original_image_path, polished_image_data, needs_polish, in_laundry, laundry_since, wear_count, last_worn_at, favorite, created_at, updated_at';
+  'id, user_id, name, category, subcategory, colors, color_hex, styles, seasons, warmth, occasions, comfort, fit, notes, image_path, original_image_path, polished_image_data, needs_polish, in_laundry, laundry_since, wear_count, wears_since_wash, max_wears, last_worn_at, favorite, created_at, updated_at';
 
 export async function fetchItems() {
   const client = await getClient();
@@ -170,7 +170,7 @@ export async function clearAllLaundry(userId) {
   const client = await getClient();
   const { error } = await client
     .from('wardrobe_items')
-    .update({ in_laundry: false, laundry_since: null })
+    .update({ in_laundry: false, laundry_since: null, wears_since_wash: 0 })
     .eq('user_id', userId)
     .eq('in_laundry', true);
   if (error) throw error;
@@ -179,14 +179,31 @@ export async function clearAllLaundry(userId) {
 export async function markItemsWorn(items) {
   const client = await getClient();
   const now = new Date().toISOString();
+  const autoLaundered = [];
+
   await Promise.all(
-    items.map((it) =>
-      client
-        .from('wardrobe_items')
-        .update({ wear_count: (it.wear_count || 0) + 1, last_worn_at: now })
-        .eq('id', it.id)
-    )
+    items.map(async (it) => {
+      const nextWearCount = (it.wear_count || 0) + 1;
+      const maxWears = Number(it.max_wears ?? 2);
+      const nextSinceWash = (it.wears_since_wash || 0) + 1;
+      const shouldWash = maxWears > 0 && nextSinceWash >= maxWears;
+
+      const patch = {
+        wear_count: nextWearCount,
+        wears_since_wash: nextSinceWash,
+        last_worn_at: now
+      };
+      if (shouldWash) {
+        patch.in_laundry = true;
+        patch.laundry_since = now;
+        autoLaundered.push(it.name);
+      }
+      const { error } = await client.from('wardrobe_items').update(patch).eq('id', it.id);
+      if (error) throw error;
+    })
   );
+
+  return autoLaundered;
 }
 
 // -------- Outfits --------

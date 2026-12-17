@@ -64,9 +64,9 @@
           <span id="topbar-subtitle" class="topbar-sub">мой шкаф</span>
         </div>
         <div class="topbar-actions">
-          <button type="button" id="ai-status-pill" class="status-pill" title="Статус ИИ">
+          <button type="button" id="ai-status-pill" class="status-pill ready" title="Очередь на разбор и ретушь">
             <span class="status-dot"></span>
-            <span id="ai-status-text">ИИ...</span>
+            <span id="ai-status-text">✨ Шкаф готов</span>
           </button>
           <button type="button" id="settings-btn" class="icon-btn" aria-label="Настройки">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -76,15 +76,6 @@
           </button>
         </div>
       </header>
-
-      <!-- AI key gentle setup banner (shown only if key missing) -->
-      <div id="ai-setup-banner" class="setup-banner hidden">
-        <div class="setup-banner-text">
-          <strong>Подключи Gemini API за 1 минуту</strong>
-          <span>Пока без ключа работает ручной шкаф, стирка, погода и вырезка фона. С ключом включится магия ИИ: авто-разбор фото, студийный каталог и стилист.</span>
-        </div>
-        <button type="button" id="open-ai-guide-btn" class="btn btn-soft btn-sm">Как?</button>
-      </div>
 
       <main class="content-area">
         <!-- TAB 1: TODAY OUTFITS -->
@@ -306,7 +297,7 @@
           <p class="micro-tip">Лайфхак: можно закинуть сразу 10–20 вещей подряд за пару минут, а потом одним словом «отполируй шкаф» сделать из них идеальный каталог ✨</p>
         </div>
 
-        <!-- Step B: Processing & Quick Review -->
+        <!-- Step B: Processing & Quick Note -->
         <div id="add-step-review" class="add-review-step hidden">
           <div class="photo-preview-stage">
             <img id="review-photo-img" alt="Предпросмотр" class="review-photo-img" />
@@ -314,78 +305,18 @@
               <div class="spinner"></div>
               <span id="photo-processing-text">Готовлю фото...</span>
             </div>
-            <div class="photo-mode-bar two-modes" id="photo-mode-bar">
-              <button type="button" class="photo-mode-btn active" data-pmode="original">📷 Оригинал</button>
-              <button type="button" class="photo-mode-btn" data-pmode="cutout">✂️ Быстрая вырезка</button>
-            </div>
-          </div>
-          <div class="polish-hint-pill">🪄 Встанет в очередь: я сама дам название, категорию, температуру и сделаю студийное фото без вешалки и складок</div>
-
-          <div id="ai-analyze-status" class="inline-status hidden">
-            <div class="spinner-sm"></div>
-            <span>Готовлю карточку...</span>
           </div>
 
-          <div id="review-summary-card" class="review-summary-card">
-            <div class="review-title-row">
-              <span id="rev-color-dot" class="color-dot-lg"></span>
-              <div class="review-title-text">
-                <strong id="rev-name">В очереди на разбор</strong>
-                <span id="rev-meta" class="muted-xs">Название, категория и температура заполнятся автоматически при полировке</span>
-              </div>
-            </div>
-            <div id="rev-tags" class="tag-list"></div>
-            <p id="rev-note" class="review-note hidden"></p>
+          <label class="field-label" style="margin-bottom:12px">
+            <span>💬 Заметка для агента (необязательно)</span>
+            <textarea id="rev-agent-note" rows="2" class="soft-textarea" placeholder="То, что не видно на фото: термокофта, большие — ношу с подштаниками, колется, только дома..."></textarea>
+          </label>
 
-            <!-- Optional 1 micro-question only when AI is genuinely unsure -->
-            <div id="rev-quick-q" class="quick-q-box hidden">
-              <span id="rev-quick-q-text" class="quick-q-text"></span>
-              <div id="rev-quick-q-opts" class="quick-q-opts"></div>
-            </div>
-          </div>
-
-          <!-- Collapsed optional manual tweak -->
-          <details class="tweak-details" id="rev-tweak-details">
-            <summary>Подписать вручную (необязательно)</summary>
-            <div class="tweak-form">
-              <label class="field-label">
-                <span>Название</span>
-                <input type="text" id="rev-edit-name" />
-              </label>
-              <div class="two-col">
-                <label class="field-label">
-                  <span>Категория</span>
-                  <select id="rev-edit-category">
-                    <option value="top">👕 Верх</option>
-                    <option value="bottom">👖 Низ</option>
-                    <option value="dress">👗 Платье / комбинезон</option>
-                    <option value="outerwear">🧥 Верхняя одежда</option>
-                    <option value="shoes">👟 Обувь</option>
-                    <option value="bag">👜 Сумка</option>
-                    <option value="accessory">🧣 Аксессуар</option>
-                  </select>
-                </label>
-                <label class="field-label">
-                  <span>Теплота (1–5)</span>
-                  <select id="rev-edit-warmth">
-                    <option value="1">1 · Жара (26°+)</option>
-                    <option value="2">2 · Тепло (20–26°)</option>
-                    <option value="3">3 · Прохладно (14–20°)</option>
-                    <option value="4">4 · Холодно (8–14°)</option>
-                    <option value="5">5 · Мороз (&lt;8°)</option>
-                  </select>
-                </label>
-              </div>
-              <label class="field-label">
-                <span>Заметка</span>
-                <input type="text" id="rev-edit-notes" placeholder="Например: любимая база" />
-              </label>
-            </div>
-          </details>
+          <div class="polish-hint-pill">🪄 Больше ничего выбирать не надо — я сама вырежу фон, уберу вешалку и складки, дам название, категорию, цвета, сезоны, температуру и счётчик до стирки</div>
 
           <div class="sheet-footer-actions">
             <button type="button" id="btn-retake-photo" class="btn btn-soft">Другое фото</button>
-            <button type="button" id="btn-save-item" class="btn btn-primary flex-1">В очередь на разбор ✨</button>
+            <button type="button" id="btn-save-item" class="btn btn-primary flex-1">Отправить в очередь ✨</button>
           </div>
         </div>
       </div>
@@ -434,9 +365,10 @@
           </div>
 
           <div class="settings-block">
-            <div class="settings-block-title">✨ ИИ-стилист (Gemini API)</div>
-            <div id="settings-ai-box" class="ai-status-box"></div>
-            <button type="button" id="recheck-ai-btn" class="btn btn-soft btn-sm full-w">🔄 Проверить подключение ИИ</button>
+            <div class="settings-block-title">🪄 Разбор и ретушь через Antigravity</div>
+            <div id="settings-ai-box" class="ai-status-box">
+              Никаких платных API и кривых автовырезок — просто закидывай фотки в очередь, а потом напиши агенту в чате <b>«отполируй шкаф»</b>. Агент сам вырежет фон, уберёт вешалку и складки через бесплатный Nano Banana, даст названия, категории, цвета, сезоны, температуру и счётчик до стирки.
+            </div>
           </div>
 
           <div class="settings-block">
