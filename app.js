@@ -1363,20 +1363,57 @@ function profileMatchBonus(item, baseItems) {
   const hairTex = String(sp.hair_texture || '').toLowerCase();
 
   if (h > 0 && h <= 162) {
-    if (item.category === 'top' && (item.fit === 'укороченный' || item.fit === 'приталенный')) bonus += 4.5;
-    if (item.category === 'outerwear' && item.fit === 'укороченный') bonus += 4;
-    if (item.fit === 'оверсайз' && baseItems.some((b) => b.fit === 'оверсайз' && b.category !== 'bag')) bonus -= 6;
-    // Extra petite (<= 156 cm): if trousers are noted as long, prefer platform/heel/chunky shoes!
-    if (h <= 156 && item.category === 'shoes' && baseItems.some((b) => /длинн/.test(itemHaystack(b)))) {
-      if (/платформ|каблук|ботильон|кроссов|nb\s*530/.test(hay)) bonus += 6;
+    // Emphasize petite proportions: NEVER shorten height, always elongate legs & show waist!
+    if (item.category === 'top' && (item.fit === 'укороченный' || item.fit === 'приталенный' || /корсет|открыт|v-вырез|квадратн/.test(hay))) {
+      bonus += 5;
+    }
+    if (item.category === 'outerwear' && (item.fit === 'укороченный' || item.fit === 'приталенный' || /укороч|притален|по тали/.test(hay))) {
+      bonus += 4.5;
+    }
+    if (item.category === 'dress' && (item.fit === 'приталенный' || /мини|открыт|корсет|по фигуре|тали/.test(hay))) {
+      bonus += 5;
+    }
+    // Block height-shortening combos: double oversized / shapeless sacks hiding waist
+    if (item.fit === 'оверсайз' && baseItems.some((b) => b.fit === 'оверсайз' && b.category !== 'bag')) {
+      bonus -= 7;
+    }
+    if (h <= 156 && item.category === 'outerwear' && /длинн|макси|в пол/.test(hay)) {
+      bonus -= 5;
+    }
+    // Elongating vertical line: bottom + shoes in matching/close color family visually stretches legs!
+    if (item.category === 'shoes') {
+      const bot = baseItems.find((b) => b.category === 'bottom');
+      if (bot) {
+        const botCols = (bot.colors || []).map((x) => String(x).toLowerCase());
+        const shCols = (item.colors || []).map((x) => String(x).toLowerCase());
+        if (botCols.some((bc) => shCols.includes(bc))) bonus += 3.5;
+      }
+      if (h <= 156 && baseItems.some((b) => /длинн/.test(itemHaystack(b)))) {
+        if (/платформ|каблук|ботильон|кроссов|nb\s*530/.test(hay)) bonus += 6;
+      }
     }
   } else if (h >= 173) {
     if (item.fit === 'оверсайз' || /палаццо|широкие|длинные|пальт/.test(hay)) bonus += 3;
   }
 
   if (body.includes('груша') || body.includes('песоч')) {
-    if (item.category === 'top' && (item.fit === 'приталенный' || item.fit === 'укороченный')) bonus += 3.5;
-    if (item.category === 'bottom' && /высок|прям|широк|клёш|палаццо/.test(hay)) bonus += 3;
+    // Highlight strengths: defined waist, curves/hips, slim frame!
+    if (item.category === 'top' && (item.fit === 'приталенный' || item.fit === 'укороченный' || /корсет|рубчик|открыт|притален/.test(hay))) {
+      bonus += 4.5;
+    }
+    if (item.category === 'bottom' && /высок|прям|клёш|стрелк|облега|лосин|мини|по фигур/.test(hay)) {
+      bonus += 4;
+    }
+    if (item.category === 'dress' && (item.fit === 'приталенный' || /открыт|корсет|мини|притален/.test(hay))) {
+      bonus += 4.5;
+    }
+    if (item.category === 'accessory' && /ремен/.test(hay)) {
+      bonus += 4; // Accentuates slim waist!
+    }
+    // Don't hide slim waist under shapeless oversized top + baggy bottom
+    if (item.category === 'top' && item.fit === 'оверсайз' && baseItems.some((b) => b.category === 'bottom' && /широк|баллон|бойфренд|свободн/.test(itemHaystack(b)))) {
+      bonus -= 4.5;
+    }
   } else if (body.includes('прямоуголь')) {
     if (/ремен|притален|кардиган|пиджак|широк/.test(hay)) bonus += 3;
   } else if (body.includes('перевёрнут')) {
@@ -4120,28 +4157,28 @@ function generateDynamicSanzoAndStyleIdeas(items, styleProfile, roundSeed = 0) {
 
   const targetTemplates = {
     bottom: [
-      { cat: 'top', ru: 'Мягкий кардиган или свитер', en: 'soft knit cardigan sweater', kind: 'color', vibe: 'уютный цветовой контраст по Sanzo Wada для универа и кафе' },
-      { cat: 'top', ru: 'Рубашка для слойки', en: 'button down cotton shirt', kind: 'trend', vibe: 'можно носить соло или под свитер с выглядывающим воротником' },
-      { cat: 'outerwear', ru: isPetite ? 'Укороченный жакет / бомбер' : 'Структурный жакет', en: isPetite ? 'cropped structured jacket' : 'tailored jacket', kind: 'trend', vibe: isPetite ? 'укороченная линия вытягивает ноги под твой рост' : 'собирает силуэт и сразу делает образ дороже' },
-      { cat: 'bag', ru: 'Акцентная сумка на плечо', en: 'minimalist shoulder bag', kind: 'detail', vibe: 'цветовая точка, которая связывает весь образ' }
+      { cat: 'top', ru: isPetite ? 'Приталенный укороченный кардиган или свитер' : 'Мягкий кардиган или свитер', en: isPetite ? 'fitted cropped knit cardigan sweater' : 'soft knit cardigan sweater', kind: 'color', vibe: isPetite ? 'подчёркивает тонкую талию, не режет рост и создаёт дорогой контраст по Sanzo Wada' : 'уютный цветовой контраст по Sanzo Wada для универа и кафе' },
+      { cat: 'top', ru: isPetite ? 'Приталенный топ / корсет с открытыми плечами' : 'Рубашка для слойки', en: isPetite ? 'fitted off shoulder square neck top' : 'button down cotton shirt', kind: 'trend', vibe: isPetite ? 'подчёркивает стройность, ключицы и талию, визуально вытягивает силуэт' : 'можно носить соло или под свитер с выглядывающим воротником' },
+      { cat: 'outerwear', ru: isPetite ? 'Укороченный приталенный жакет / бомбер' : 'Структурный жакет', en: isPetite ? 'cropped fitted tailored jacket' : 'tailored jacket', kind: 'trend', vibe: isPetite ? 'садится ровно на талию, подчёркивает фигуру и визуально удлиняет ноги при росте 153 см' : 'собирает силуэт и сразу делает образ дороже' },
+      { cat: 'bag', ru: 'Аккуратная сумка на плечо', en: 'minimalist shoulder bag', kind: 'detail', vibe: 'не перегружает миниатюрную фигуру и связывает палитру образа' }
     ],
     outerwear: [
-      { cat: 'top', ru: 'Базовый лонгслив или топ', en: 'fitted long sleeve top', kind: 'color', vibe: 'освежает верхний слой по палитре Sanzo Wada' },
-      { cat: 'bottom', ru: isPetite ? 'Прямые брюки с высокой посадкой' : 'Широкие брюки палаццо', en: isPetite ? 'high waist straight trousers' : 'wide leg tailored trousers', kind: 'trend', vibe: isPetite ? 'высокая талия удлиняет силуэт' : 'расслабленный силуэт в духе твоих пинов' },
-      { cat: 'accessory', ru: 'Шёлковый платок или шарф', en: 'silk neck scarf', kind: 'detail', vibe: 'тонкий цветовой акцент прямо у лица' }
+      { cat: 'top', ru: 'Приталенный лонгслив или боди по фигуре', en: 'fitted ribbed long sleeve bodysuit top', kind: 'color', vibe: 'подчёркивает талию и стройный силуэт под верхним слоем' },
+      { cat: 'bottom', ru: isPetite ? 'Джинсы-клёш или прямые брюки с высокой талией' : 'Широкие брюки палаццо', en: isPetite ? 'high waist bootcut flare straight trousers' : 'wide leg tailored trousers', kind: 'trend', vibe: isPetite ? 'высокая талия + облегание по бёдрам подчёркивают попу и круто вытягивают рост' : 'расслабленный силуэт в духе твоих пинов' },
+      { cat: 'accessory', ru: 'Тонкий кожаный ремень на талию', en: 'slim leather waist belt', kind: 'detail', vibe: 'делает акцент на тонкой талии и вытягивает пропорции' }
     ],
     dress: [
-      { cat: 'outerwear', ru: 'Лёгкий кардиган или укороченный жакет', en: 'cropped blazer cardigan', kind: 'color', vibe: 'деликатно дополняет платье без утяжеления' },
-      { cat: 'shoes', ru: 'Аккуратные балетки / слингбэки', en: 'minimalist ballet flats slingbacks', kind: 'trend', vibe: 'женственная пара в гармоничном оттенке' },
-      { cat: 'bag', ru: 'Мини-сумка багет', en: 'mini baguette evening bag', kind: 'detail', vibe: 'идеальная пропорция под платье на выход или свидание' }
+      { cat: 'outerwear', ru: 'Укороченный жакет или болеро по талии', en: 'cropped fitted blazer bolero cardigan', kind: 'color', vibe: 'не съедает длину ног и держит чёткий акцент на талии' },
+      { cat: 'shoes', ru: isPetite ? 'Остроносые слингбэки / балетки в тон' : 'Аккуратные балетки / слингбэки', en: 'pointed toe slingback flats heels', kind: 'trend', vibe: 'острый мыс мгновенно удлиняет ноги при невысоком росте' },
+      { cat: 'bag', ru: 'Мини-сумка багет', en: 'mini baguette evening bag', kind: 'detail', vibe: 'идеальная миниатюрная пропорция под платье' }
     ],
     bag: [
-      { cat: 'top', ru: 'Трикотажный топ в тон палитры', en: 'ribbed knit top', kind: 'color', vibe: 'создаёт дорогой Pinterest color-echo с сумкой' },
-      { cat: 'shoes', ru: 'Замшевые лоферы или кроссовки', en: 'suede loafers retro sneakers', kind: 'trend', vibe: 'мягко перекликается с оттенком сумки' }
+      { cat: 'top', ru: 'Приталенный трикотажный топ в тон палитры', en: 'fitted ribbed knit top', kind: 'color', vibe: 'подчёркивает фигуру и даёт Pinterest color-echo с сумкой' },
+      { cat: 'shoes', ru: 'Остроносые лоферы или аккуратные кеды', en: 'sleek loafers retro sneakers', kind: 'trend', vibe: 'лёгкий силуэт без утяжеления низа' }
     ],
     top: [
-      { cat: 'bottom', ru: isTall ? 'Макси-юбка с разрезом' : 'Миди-юбка А-силуэта', en: isTall ? 'maxi skirt front slit' : 'midi a-line skirt', kind: 'trend', vibe: 'женственный баланс к твоему верху' },
-      { cat: 'outerwear', ru: 'Свободный жилет или кардиган', en: 'oversized knit vest cardigan', kind: 'color', vibe: 'идеально для трендовой многослойности как на Pinterest' }
+      { cat: 'bottom', ru: isTall ? 'Макси-юбка с разрезом' : 'Мини-юбка или юбка с разрезом и высокой талией', en: isTall ? 'maxi skirt front slit' : 'high waist mini skirt slit', kind: 'trend', vibe: isPetite ? 'открывает ноги, подчёркивает талию и бёдра и вообще не режет рост' : 'женственный баланс к твоему верху' },
+      { cat: 'outerwear', ru: isPetite ? 'Приталенный жилет на пуговицах' : 'Свободный жилет или кардиган', en: isPetite ? 'fitted tailored waistcoat vest' : 'oversized knit vest cardigan', kind: 'color', vibe: isPetite ? 'собирает талию и стройный силуэт, идеально в слойку' : 'идеально для трендовой многослойности как на Pinterest' }
     ]
   };
 
