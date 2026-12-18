@@ -57,33 +57,87 @@ export function sanzoPairHarmony(hexA, hexB) {
   return { score: 0, comboId: null };
 }
 
+function isChromaticRgb(rgb) {
+  if (!rgb) return false;
+  const max = Math.max(rgb[0], rgb[1], rgb[2]);
+  const min = Math.min(rgb[0], rgb[1], rgb[2]);
+  // Low-chroma neutral (black, white, grey, warm cream, soft beige) vs real accent color (blue, berry, olive, burgundy, mustard)
+  return (max - min) >= 28;
+}
+
 export function findOutfitSanzoPalette(hexList) {
-  const clean = [...new Set((hexList || []).filter((h) => hexToRgb(h)))];
-  if (clean.length < 2) return null;
-  const comboHits = new Map();
-  clean.forEach((hex) => {
-    const idxs = nearestSanzoIndices(hex, 3, 100);
-    const seenForHex = new Set();
-    idxs.forEach((idx) => {
-      COLOR_TO_COMBOS[idx].forEach((ci) => {
-        if (!seenForHex.has(ci)) {
-          seenForHex.add(ci);
-          comboHits.set(ci, (comboHits.get(ci) || 0) + 1);
-        }
-      });
-    });
-  });
-  let bestCi = -1, bestHits = 1;
-  for (const [ci, hits] of comboHits.entries()) {
-    if (hits > bestHits) { bestHits = hits; bestCi = ci; }
+  const cleanRgbs = [...new Set((hexList || []).filter((h) => hexToRgb(h)))].map((h) => ({
+    hex: h,
+    rgb: hexToRgb(h),
+    chroma: isChromaticRgb(hexToRgb(h))
+  }));
+  if (cleanRgbs.length < 2) return null;
+
+  const outfitChromatic = cleanRgbs.filter((c) => c.chroma);
+  // If the entire outfit is pure achromatic neutrals (black/white/grey/cream), don't invent a fake colored Sanzo badge!
+  if (!outfitChromatic.length) return null;
+
+  let best = null;
+  let bestScore = -1;
+
+  for (let ci = 0; ci < SANZO_COMBOS.length; ci++) {
+    const entry = SANZO_COMBOS[ci];
+    const palCols = entry.slice(1).map((idx) => ({
+      hex: SANZO_COLORS[idx][0],
+      rgb: [SANZO_COLORS[idx][1], SANZO_COLORS[idx][2], SANZO_COLORS[idx][3]],
+      chroma: isChromaticRgb([SANZO_COLORS[idx][1], SANZO_COLORS[idx][2], SANZO_COLORS[idx][3]])
+    }));
+
+    // RULE 1: EVERY real colored piece in the outfit (e.g. blue cardigan, berry socks, olive pants) MUST genuinely match a color in this palette!
+    let allAccentsCovered = true;
+    let totalAccentDist = 0;
+    for (const oc of outfitChromatic) {
+      let minD = Infinity;
+      for (const pc of palCols) {
+        const d = rgbDist(oc.rgb, pc.rgb);
+        if (d < minD) minD = d;
+      }
+      if (minD > 68) {
+        allAccentsCovered = false;
+        break;
+      }
+      totalAccentDist += minD;
+    }
+    if (!allAccentsCovered) continue;
+
+    // RULE 2: No "phantom" extra bright colors in the displayed Sanzo palette that aren't in the outfit at all!
+    let phantomAccents = 0;
+    for (const pc of palCols) {
+      if (!pc.chroma) continue;
+      let minD = Infinity;
+      for (const oc of cleanRgbs) {
+        const d = rgbDist(pc.rgb, oc.rgb);
+        if (d < minD) minD = d;
+      }
+      if (minD > 68) phantomAccents++;
+    }
+    if (phantomAccents > 0) continue;
+
+    // RULE 3: Also count how many total outfit pieces (including neutrals) align with the palette
+    let coveredTotal = 0;
+    for (const oc of cleanRgbs) {
+      if (palCols.some((pc) => rgbDist(oc.rgb, pc.rgb) <= 85)) coveredTotal++;
+    }
+    const coverageRatio = coveredTotal / cleanRgbs.length;
+    if (coverageRatio < 0.6) continue;
+
+    const avgAccentDist = totalAccentDist / outfitChromatic.length;
+    const score = coverageRatio * 100 - avgAccentDist * 0.8 - palCols.length * 4;
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        comboId: entry[0],
+        hits: coveredTotal,
+        paletteHexes: palCols.map((p) => p.hex)
+      };
+    }
   }
-  if (bestCi < 0) return null;
-  const entry = SANZO_COMBOS[bestCi];
-  return {
-    comboId: entry[0],
-    hits: bestHits,
-    paletteHexes: entry.slice(1).map((idx) => SANZO_COLORS[idx][0])
-  };
+  return best;
 }
 
 export function getSanzoPartnerColors(baseHex, limit = 10) {

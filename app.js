@@ -877,33 +877,69 @@ function getBagVolume(it) {
   return 'medium';
 }
 
-// Stylish Pinterest top-layering helpers (shirt under sweater, longsleeve under tee, tee/longsleeve under tank/corset/strap dress!)
+// Stylish Pinterest top-layering helpers (shirt under sweater, longsleeve under LOOSE tee, slim top under tank/corset/strap dress!)
 function isButtonShirt(it) {
   if (!it || it.category !== 'top') return false;
   return /рубашк|сорочк/.test(itemHaystack(it));
 }
+function isThermalTop(it) {
+  if (!it) return false;
+  return /термокофт|термо/.test(itemHaystack(it));
+}
+function hasSpecialBackOrCutout(it) {
+  if (!it) return false;
+  return /открыт.*спин|спин.*открыт|замоташк|перекрут|халтер|открыт.*плеч|декольте.*спин/.test(itemHaystack(it));
+}
+function isFittedTop(it) {
+  if (!it) return false;
+  const hay = itemHaystack(it);
+  return it.fit === 'приталенный' || /притален|облега|бэби-ти|baby\s*tee|в рубчик/.test(hay);
+}
 function isSlimLongsleeve(it) {
   if (!it || it.category !== 'top' || isHeavyTop(it) || isButtonShirt(it)) return false;
+  if (hasSpecialBackOrCutout(it)) return false; // Never layer open-back tops!
   return /лонгслив|водолазк|термо/.test(itemHaystack(it));
 }
 function isTshirt(it) {
   if (!it || it.category !== 'top') return false;
+  if (hasSpecialBackOrCutout(it)) return false;
   return /футболк/.test(itemHaystack(it));
+}
+function isLooseTshirt(it) {
+  return isTshirt(it) && !isFittedTop(it);
 }
 function isTankOrCorset(it) {
   if (!it || it.category !== 'top') return false;
+  if (hasSpecialBackOrCutout(it)) return false;
   return /майк|корсет|топ|бретел|жилет/.test(itemHaystack(it)) && !isSlimLongsleeve(it) && !isTshirt(it) && !isHeavyTop(it);
 }
 function isStrapDress(it) {
   if (!it || it.category !== 'dress') return false;
-  return /бретел|сарафан|корсет|халтер|летн/.test(itemHaystack(it)) && (it.warmth || 2) <= 2;
+  if (hasSpecialBackOrCutout(it)) return false;
+  return /бретел|сарафан|корсет|летн/.test(itemHaystack(it)) && (it.warmth || 2) <= 2;
 }
-function canLayerTwoTops(a, b) {
+function canLayerTwoTops(a, b, occasion = '') {
   if (!a || !b || a.id === b.id) return false;
+  // HARD BLOCKS from user styling rules:
+  // 1) NEVER cover or layer tops whose whole point is an open back / cutout / wrap back
+  if (hasSpecialBackOrCutout(a) || hasSpecialBackOrCutout(b)) return false;
+  // 2) Thermal top NEVER with button shirt (invisible under shirt, weird over shirt) —
+  //    but thermal IS totally fine under a LOOSE/oversized t-shirt or sweater!
+  if ((isThermalTop(a) && isButtonShirt(b)) || (isThermalTop(b) && isButtonShirt(a))) return false;
+
+  // Classic polished layering: button shirt under sweater/knit vest (allowed in business & casual!)
   if ((isButtonShirt(a) && isHeavyTop(b)) || (isButtonShirt(b) && isHeavyTop(a))) return true;
-  if ((isSlimLongsleeve(a) && isTshirt(b)) || (isSlimLongsleeve(b) && isTshirt(a))) return true;
+  if ((isButtonShirt(a) && /жилет/.test(itemHaystack(b))) || (isButtonShirt(b) && /жилет/.test(itemHaystack(a)))) return true;
+
+  // Street/casual layering is NEVER business attire!
+  if (occasion === 'деловая') return false;
+
+  // Longsleeve OR thermal under tee: ONLY if the tee is loose/oversized (NEVER under a fitted/ribbed/baby tee!)
+  if ((isSlimLongsleeve(a) && isLooseTshirt(b)) || (isSlimLongsleeve(b) && isLooseTshirt(a))) return true;
+  // Slim tee/longsleeve under tank/corset/vest
   if (((isTshirt(a) || isSlimLongsleeve(a)) && isTankOrCorset(b)) ||
       ((isTshirt(b) || isSlimLongsleeve(b)) && isTankOrCorset(a))) return true;
+  // Slim tee/longsleeve under strap dress
   if (((isTshirt(a) || isSlimLongsleeve(a)) && isStrapDress(b)) ||
       ((isTshirt(b) || isSlimLongsleeve(b)) && isStrapDress(a))) return true;
   return false;
@@ -931,7 +967,7 @@ function isLayerConflict(existingPieces, candidate) {
     if (isRuleBlockedPair(ex, candidate)) return true;
     if (ex.category === 'top' && candidate.category === 'top') {
       if (existingTops.length >= 2) return true;
-      if (canLayerTwoTops(ex, candidate)) continue;
+      if (canLayerTwoTops(ex, candidate, state.occasion)) continue;
       return true;
     }
     // Never two items of same primary slot (outerwear allows mid + coat; accessories allow scarf + perfume + optical glasses + distinct detail sub-slots!)
@@ -1507,7 +1543,9 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recen
   if (occasion === 'магазин') {
     if ((item.comfort || 4) >= 5) s += 7;
     if (isLeggings(item) || /джоггер|трикотаж|мягк|спорт|свободн/.test(hay)) s += 13;
-    if (isZipUp(item) || isHeavyTop(item) || /шерпа|плюш|худи|свитшот|футболк/.test(hay)) s += 10;
+    if (isZipUp(item) || /шерпа|плюш|худи|свитшот/.test(hay)) s += 14;
+    else if (isHeavyTop(item) || /футболк/.test(hay)) s += 10;
+    if (/норвежск|жаккард|узор/.test(hay) && item.category === 'outerwear') s -= 10;
     if (/кроссов|кед|старые/.test(hay)) s += 11;
     if (item.category === 'accessory' && /резинк|крабик|носк/.test(hay)) s += 7;
     if (isPerfume(item) && /стирк|свеж|чист|цитрус|лёгк|легк/.test(hay)) s += 6;
@@ -1553,13 +1591,14 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recen
 
   if (item.category === 'outerwear') {
     if (effTemp <= 16 || isHeavyRain) {
-      if (isTrueCoatOrJacket(item)) s += 16;
+      if (isTrueCoatOrJacket(item) && (item.warmth || 3) >= 3) s += 16;
       else if (isCardigan(item) && (item.warmth || 2) >= 4 && !isHeavyRain) s += 6;
       else if (isZipUp(item) && isHeavyRain) s -= 10;
-      else if ((item.warmth || 2) <= 2) s -= 12;
+      else if ((item.warmth || 2) <= 2) s -= 24; // Thin summer blazers/outerwear are too cold!
     } else if (effTemp <= 19 || isRainy) {
       if (isTrueCoatOrJacket(item) && isRainy) s += 10;
       if ((item.warmth || 2) === 3) s += 5;
+      if ((item.warmth || 2) <= 1) s -= 16; // Ultra-thin blazer too chilly under 19°C
     }
   }
 
@@ -1609,9 +1648,42 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recen
     }
     s += Math.min(sharedStyles, 3) * 5;
 
-    // 3. Pinterest "color echo": repeating an accent color from the outfit looks ultra-intentional!
-    if (accCols.some((ac) => v.accentColors.has(ac))) {
-      s += 10;
+    // 3. STRICT Pinterest "color echo" & Sanzo Wada harmony for socks/details (NEVER random berry/magenta socks on a neutral/blue/olive outfit!)
+    const isLoudColor = (ac) => /малин|ягод|фукси|красн|бордов|жёлт|желт|горчич|оранж|розов|сиренев|фиолет|бирюз|голуб|син/.test(ac);
+    const accHasLoudColor = accCols.some(isLoudColor);
+    const accIsEarthNeutral = isNeutralItem(item) && !accHasLoudColor; // white/cream/beige/grey/black/brown/soft olive-beige!
+    const hasColorEcho = accCols.some((ac) => v.accentColors.has(ac));
+    const clothingHexes = baseItems
+      .filter((b) => !isPerfume(b) && !isOpticalGlasses(b) && b.color_hex)
+      .map((b) => b.color_hex);
+    const outfitAllCols = new Set(
+      baseItems.filter((b) => !isPerfume(b)).flatMap((b) => (b.colors || []).map((x) => String(x).toLowerCase().trim()))
+    );
+    const echoesBaseTone = accCols.some((ac) => outfitAllCols.has(ac));
+
+    if (slot === 'socks') {
+      // Socks are a finishing touch: loud/berry/colored socks ONLY if the outfit already echoes that accent color!
+      if (accHasLoudColor) {
+        if (hasColorEcho) s += 14;
+        else s -= 28;
+      } else {
+        // White, cream, beige, olive-beige, grey, brown, black socks -> always cohesive, extra boost when echoing shoes/bottom!
+        s += echoesBaseTone ? 15 : 8;
+      }
+    } else {
+      const fitsFullSanzo =
+        item.color_hex && clothingHexes.length >= 2
+          ? Boolean(findOutfitSanzoPalette([...clothingHexes, item.color_hex]))
+          : false;
+      if (hasColorEcho) {
+        s += 14;
+      } else if (accIsEarthNeutral) {
+        s += echoesBaseTone ? 11 : 6;
+      } else if (fitsFullSanzo) {
+        s += 6;
+      } else {
+        s -= 22;
+      }
     }
 
     // 4. Metal hardware harmony (gold <-> gold, silver <-> silver)
@@ -1801,7 +1873,7 @@ function scoreCandidate(item, baseItems, c, slice, occasion, jitter = 2.8, recen
   if ((state.styleRules || []).length) {
     for (const b of baseItems) {
       if (state.styleRules.some((r) => r.rule_type === 'always_pair' && ((r.item_id_a === item.id && r.item_id_b === b.id) || (r.item_id_a === b.id && r.item_id_b === item.id)))) {
-        s += 12;
+        s += 6; // Soft preference boost (never forces ONLY this pairing!)
       }
     }
   }
@@ -2022,11 +2094,11 @@ function buildOneSmartOutfit(cleanItems, avoidKeys = new Set(), recentIds = new 
         const layerPartner = pickBest(
           'top',
           pieces,
-          (cand) => cand.id !== existingTop.id && canLayerTwoTops(existingTop, cand),
+          (cand) => cand.id !== existingTop.id && canLayerTwoTops(existingTop, cand, occasion),
           4.5,
           true
         );
-        if (layerPartner && canLayerTwoTops(existingTop, layerPartner)) {
+        if (layerPartner && canLayerTwoTops(existingTop, layerPartner, occasion)) {
           pieces.push(layerPartner);
         }
       }
