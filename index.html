@@ -138,6 +138,7 @@
               <button type="button" class="pill-chip" data-occasion="выход">✨ Выход</button>
               <button type="button" class="pill-chip" data-occasion="деловая">💼 Деловая</button>
               <button type="button" class="pill-chip" data-occasion="дела">⚡ По делам</button>
+              <button type="button" class="pill-chip" data-occasion="магазин">🛒 В магазин</button>
               <button type="button" class="pill-chip" data-occasion="спорт">🏃 Спорт</button>
             </div>
 
@@ -219,7 +220,11 @@
               <button type="button" class="pill-chip" data-cat="outerwear">🧥 Верхняя</button>
               <button type="button" class="pill-chip" data-cat="shoes">👟 Обувь</button>
               <button type="button" class="pill-chip" data-cat="bag">👜 Сумки</button>
-              <button type="button" class="pill-chip" data-cat="accessory">🧣 Детали</button>
+              <button type="button" class="pill-chip" data-cat="socks">🧦 Носки</button>
+              <button type="button" class="pill-chip" data-cat="hair">🎀 Волосы</button>
+              <button type="button" class="pill-chip" data-cat="jewelry">💎 Серьги и укр.</button>
+              <button type="button" class="pill-chip" data-cat="perfume">🌸 Духи</button>
+              <button type="button" class="pill-chip" data-cat="accessory">🧣 Прочее</button>
             </div>
             <div class="chip-scroll sub-chips" id="closet-subfilters">
               <button type="button" class="mini-chip active" data-sub="all">Все</button>
@@ -446,7 +451,80 @@
           <h3 class="sheet-title">Вокруг какой вещи собрать лук?</h3>
           <button type="button" class="icon-mini" data-close-modal="anchor-modal">✕</button>
         </div>
+        <div class="search-wrap" style="margin-bottom:8px">
+          <span class="search-ic">🔍</span>
+          <input type="search" id="anchor-search-input" class="search-input" placeholder="Найти вещь: джинсы, пиджак, бордовый..." />
+        </div>
+        <div class="chip-scroll" id="anchor-cat-chips" style="margin-bottom:10px">
+          <button type="button" class="pill-chip active" data-anchor-cat="all">Все</button>
+          <button type="button" class="pill-chip" data-anchor-cat="top">👕 Верх</button>
+          <button type="button" class="pill-chip" data-anchor-cat="bottom">👖 Низ</button>
+          <button type="button" class="pill-chip" data-anchor-cat="dress">👗 Платья</button>
+          <button type="button" class="pill-chip" data-anchor-cat="outerwear">🧥 Верхняя</button>
+          <button type="button" class="pill-chip" data-anchor-cat="shoes">👟 Обувь</button>
+          <button type="button" class="pill-chip" data-anchor-cat="bag">👜 Сумки</button>
+          <button type="button" class="pill-chip" data-anchor-cat="hair">🎀 Волосы</button>
+          <button type="button" class="pill-chip" data-anchor-cat="jewelry">💎 Серьги и укр.</button>
+          <button type="button" class="pill-chip" data-anchor-cat="perfume">🌸 Духи</button>
+          <button type="button" class="pill-chip" data-anchor-cat="socks">🧦 Носки</button>
+          <button type="button" class="pill-chip" data-anchor-cat="accessory">🧣 Прочее</button>
+        </div>
         <div id="anchor-picker-grid" class="mini-item-grid"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: Outfit Feedback (leave styling comment or instant rule for agent) -->
+    <div id="feedback-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">💬 Заметка стилисту</h3>
+          <button type="button" class="icon-mini" data-close-modal="feedback-modal">✕</button>
+        </div>
+        <p class="muted-sm" style="margin-top:0">Напиши, что в этом образе не так (или наоборот супер). Я сразу запомню правило и раз в день буду разбирать все заметки ✨</p>
+        <div class="chip-scroll feedback-chips" id="feedback-type-chips" style="margin-bottom:10px">
+          <button type="button" class="pill-chip active" data-fb-type="never_pair">❌ Не сочетаются вместе</button>
+          <button type="button" class="pill-chip" data-fb-type="never_occasion">🚫 Не для этого повода</button>
+          <button type="button" class="pill-chip" data-fb-type="comment">💬 Своя заметка</button>
+          <button type="button" class="pill-chip" data-fb-type="great">💖 Супер-комбо</button>
+        </div>
+        <div id="feedback-items-picker" class="feedback-items-box"></div>
+        <label class="field-label" style="margin:10px 0 12px">
+          <span>Твой комментарий</span>
+          <textarea id="feedback-comment-input" rows="3" class="soft-textarea" placeholder="Напр.: эта кофта не идёт к этим штанам / это никогда не надену в универ / слишком спортивно к серьгам..."></textarea>
+        </label>
+        <button type="button" id="feedback-submit-btn" class="btn btn-primary btn-md full-w">💾 Сохранить заметку</button>
+      </div>
+    </div>
+
+    <!-- MODAL: Extra Item Picker (add missing piece during outfit building) -->
+    <div id="extra-item-modal" class="sheet-backdrop hidden">
+      <div class="sheet-card">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">Добавить вещь в образ</h3>
+          <button type="button" class="icon-mini" data-close-modal="extra-item-modal">✕</button>
+        </div>
+        <div class="search-wrap" style="margin-bottom:8px">
+          <span class="search-ic">🔍</span>
+          <input type="search" id="extra-item-search" class="search-input" placeholder="Найти: резинка, носки, серьги, духи, сумка..." />
+        </div>
+        <div class="chip-scroll" id="extra-item-cats" style="margin-bottom:10px">
+          <button type="button" class="pill-chip active" data-extra-cat="all">Все</button>
+          <button type="button" class="pill-chip" data-extra-cat="hair">🎀 Волосы</button>
+          <button type="button" class="pill-chip" data-extra-cat="socks">🧦 Носки</button>
+          <button type="button" class="pill-chip" data-extra-cat="perfume">🌸 Духи</button>
+          <button type="button" class="pill-chip" data-extra-cat="jewelry">💎 Серьги и укр.</button>
+          <button type="button" class="pill-chip" data-extra-cat="bag">👜 Сумки</button>
+          <button type="button" class="pill-chip" data-extra-cat="outerwear">🧥 Верхняя</button>
+          <button type="button" class="pill-chip" data-extra-cat="accessory">🧣 Прочее</button>
+          <button type="button" class="pill-chip" data-extra-cat="top">👕 Верх</button>
+          <button type="button" class="pill-chip" data-extra-cat="bottom">👖 Низ</button>
+          <button type="button" class="pill-chip" data-extra-cat="dress">👗 Платья</button>
+          <button type="button" class="pill-chip" data-extra-cat="shoes">👟 Обувь</button>
+        </div>
+        <button type="button" id="extra-auto-pick-btn" class="btn btn-soft btn-sm full-w" style="margin-bottom:10px">✨ Подобрать подходящую автоматом</button>
+        <div id="extra-picker-grid" class="mini-item-grid"></div>
       </div>
     </div>
 
@@ -466,6 +544,84 @@
               <button type="button" id="settings-city-save" class="btn btn-primary btn-sm">Найти</button>
             </div>
             <button type="button" id="settings-geo-btn" class="btn btn-soft btn-sm full-w">🎯 Определить по геолокации</button>
+          </div>
+
+          <div class="settings-block">
+            <div class="settings-block-title">🧬 Мой профиль стиля (рост, фигура, цветотип)</div>
+            <p class="muted-xs" style="margin:0 0 8px">Учитывается и при подборе образов, и в ленте «Идеи»</p>
+            <div class="two-col" style="margin-bottom:8px">
+              <label class="field-label">
+                <span>Рост (см)</span>
+                <input type="number" id="sp-height" class="soft-input" placeholder="напр. 163" />
+              </label>
+              <label class="field-label">
+                <span>Вес (кг)</span>
+                <input type="number" id="sp-weight" class="soft-input" placeholder="напр. 54" />
+              </label>
+            </div>
+            <div class="two-col" style="margin-bottom:8px">
+              <label class="field-label">
+                <span>Фигура</span>
+                <select id="sp-body">
+                  <option value="">Не указано</option>
+                  <option value="песочные часы">Песочные часы</option>
+                  <option value="груша">Груша (выраженные бёдра)</option>
+                  <option value="прямоугольник">Прямоугольник</option>
+                  <option value="перевёрнутый треугольник">Перевёрнутый треугольник</option>
+                  <option value="яблоко">Яблоко (акцент на талии)</option>
+                </select>
+              </label>
+              <label class="field-label">
+                <span>Цветотип</span>
+                <select id="sp-season">
+                  <option value="">Не указано</option>
+                  <option value="тёплая весна">Тёплая весна</option>
+                  <option value="светлая весна">Светлая весна</option>
+                  <option value="мягкое лето">Мягкое лето</option>
+                  <option value="холодное лето">Холодное лето</option>
+                  <option value="мягкая осень">Мягкая осень</option>
+                  <option value="глубокая осень">Глубокая осень</option>
+                  <option value="холодная зима">Холодная зима</option>
+                  <option value="яркая зима">Яркая зима</option>
+                </select>
+              </label>
+            </div>
+            <div class="two-col" style="margin-bottom:8px">
+              <label class="field-label">
+                <span>Цвет кожи / подтон</span>
+                <select id="sp-skin">
+                  <option value="">Не указано</option>
+                  <option value="светлая холодная">Светлая холодная</option>
+                  <option value="светлая тёплая">Светлая тёплая</option>
+                  <option value="светлая нейтральная">Светлая нейтральная</option>
+                  <option value="оливковая">Оливковая</option>
+                  <option value="смуглая тёплая">Смуглая / загар</option>
+                </select>
+              </label>
+              <label class="field-label">
+                <span>Цвет глаз</span>
+                <input type="text" id="sp-eyes" class="soft-input" placeholder="напр. карие / зелёные" />
+              </label>
+            </div>
+            <div class="two-col" style="margin-bottom:8px">
+              <label class="field-label">
+                <span>Цвет волос</span>
+                <input type="text" id="sp-hair-color" class="soft-input" placeholder="напр. тёмно-русые" />
+              </label>
+              <label class="field-label">
+                <span>Текстура волос</span>
+                <select id="sp-hair-texture">
+                  <option value="">Не указано</option>
+                  <option value="прямые тонкие">Прямые тонкие</option>
+                  <option value="прямые средние">Прямые средние</option>
+                  <option value="прямые густые">Прямые густые</option>
+                  <option value="волнистые">Волнистые</option>
+                  <option value="кудрявые">Кудрявые</option>
+                </select>
+              </label>
+            </div>
+            <button type="button" id="sp-save-btn" class="btn btn-primary btn-sm full-w">💾 Сохранить профиль стиля</button>
+            <div id="pinterest-sync-status" class="muted-xs" style="margin-top:8px"></div>
           </div>
 
           <div class="settings-block">

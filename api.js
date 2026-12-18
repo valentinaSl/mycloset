@@ -253,6 +253,8 @@ export async function fetchProfile(userId) {
       lat: 32.0171,
       lon: 34.7454,
       style_notes: '',
+      style_profile: {},
+      pinterest_style_dna: {},
       preferred_stores: ['ASOS'],
       wishlist: []
     }
@@ -264,6 +266,41 @@ export async function upsertProfile(profileRow) {
   const { data, error } = await client
     .from('wardrobe_profiles')
     .upsert(profileRow, { onConflict: 'user_id' })
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+// -------- Outfit Feedback & Learned Style Rules --------
+
+export async function fetchStyleRules() {
+  const client = await getClient();
+  const { data, error } = await client
+    .from('wardrobe_style_rules')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error) return [];
+  return data || [];
+}
+
+export async function saveStyleRule(ruleRow) {
+  const client = await getClient();
+  const { data, error } = await client
+    .from('wardrobe_style_rules')
+    .insert(ruleRow)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveOutfitFeedback(fbRow) {
+  const client = await getClient();
+  const { data, error } = await client
+    .from('wardrobe_feedback')
+    .insert(fbRow)
     .select('*')
     .single();
   if (error) throw error;

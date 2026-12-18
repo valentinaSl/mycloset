@@ -1,4 +1,4 @@
-const CACHE_NAME = 'atelier-closet-v11';
+const CACHE_NAME = 'atelier-closet-v14';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const STATIC_ASSETS = [
   './api.js',
   './weather.js',
   './studio.js',
+  './sanzo-wada.js',
   './app.js'
 ];
 
