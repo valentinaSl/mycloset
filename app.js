@@ -3024,14 +3024,14 @@ function renderFeedbackItemsPicker() {
   };
   box.innerHTML = `
     <p class="muted-xs" style="margin:0 0 4px">${esc(hints[state.feedbackType] || hints.comment)}</p>
-    <div class="fb-items-grid">
+    <div class="fb-items-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:200px;overflow-y:auto">
       ${pieces
         .map((p) => {
           const sel = state.feedbackSelectedIds.has(p.id);
           return `
-            <button type="button" class="fb-item-pill ${sel ? 'selected' : ''}" data-fb-item="${esc(p.id)}">
-              <img src="${esc(getItemImg(p))}" alt="" />
-              <span>${sel ? '✓ ' : ''}${esc(p.name)}</span>
+            <button type="button" class="fb-item-pill ${sel ? 'selected' : ''}" data-fb-item="${esc(p.id)}" style="display:flex;align-items:center;gap:6px;padding:4px 7px 4px 4px;min-width:0;text-align:left">
+              <img src="${esc(getItemImg(p))}" alt="" width="28" height="28" style="width:28px;height:28px;min-width:28px;max-width:28px;object-fit:cover;border-radius:7px;flex-shrink:0" />
+              <span style="font-size:11px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${sel ? '✓ ' : ''}${esc(p.name)}</span>
             </button>`;
         })
         .join('')}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'atelier-closet-v15';
+const CACHE_NAME = 'atelier-closet-v16';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -14,7 +14,18 @@ const STATIC_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          STATIC_ASSETS.map((u) =>
+            fetch(new Request(u, { cache: 'no-cache' }))
+              .then((res) => (res.ok ? cache.put(u, res) : null))
+              .catch(() => null)
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -31,9 +42,9 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for app files so updates land immediately, fallback to cache offline
+  // Network-first with HTTP cache bypass so iPhone Safari gets GitHub Pages updates immediately!
   event.respondWith(
-    fetch(event.request)
+    fetch(new Request(event.request, { cache: 'no-cache' }))
       .then((res) => {
         if (res && res.status === 200) {
           const clone = res.clone();
