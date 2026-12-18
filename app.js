@@ -3023,15 +3023,15 @@ function renderFeedbackItemsPicker() {
     comment: 'Отметь вещи, про которые пишешь (необязательно):'
   };
   box.innerHTML = `
-    <p class="muted-xs" style="margin:0 0 8px">${esc(hints[state.feedbackType] || hints.comment)}</p>
-    <div style="display:flex;flex-wrap:wrap;gap:6px">
+    <p class="muted-xs" style="margin:0 0 4px">${esc(hints[state.feedbackType] || hints.comment)}</p>
+    <div class="fb-items-grid">
       ${pieces
         .map((p) => {
           const sel = state.feedbackSelectedIds.has(p.id);
           return `
             <button type="button" class="fb-item-pill ${sel ? 'selected' : ''}" data-fb-item="${esc(p.id)}">
               <img src="${esc(getItemImg(p))}" alt="" />
-              <span>${esc(p.name)}</span>
+              <span>${sel ? '✓ ' : ''}${esc(p.name)}</span>
             </button>`;
         })
         .join('')}
@@ -3097,10 +3097,15 @@ $('feedback-submit-btn')?.addEventListener('click', async () => {
     const fullComment = comment || `${fbType === 'never_pair' ? 'Не сочетаются' : fbType === 'never_occasion' ? `Не для «${state.occasion}»` : 'Супер-комбо'}: ${names.join(' + ')}`;
 
     if (!state.isDemo) {
+      const targetIds = selectedIds.length ? selectedIds : feedbackOutfitContext.item_ids || [];
+      const targetNames = targetIds.map((id) => byId.get(id)?.name).filter(Boolean);
       await saveOutfitFeedback({
         user_id: state.user.id,
+        outfit_title: feedbackOutfitContext.title || '',
         occasion: state.occasion || 'универ',
-        item_ids: selectedIds.length ? selectedIds : feedbackOutfitContext.item_ids || [],
+        weather_summary: feedbackOutfitContext.weather_fit || '',
+        item_ids: targetIds,
+        item_names: targetNames,
         feedback_type: fbType,
         comment: fullComment,
         status: 'pending'
@@ -3196,14 +3201,15 @@ function isVeryLightHex(hex) {
   return (r + g + b) / 3 >= 210;
 }
 
-// Adaptive 4-corner edge flood-fill cutout with warm-cream vs cool-white chroma guard & edge barrier!
+// Adaptive 4-corner bilinear flood-fill cutout with warm-cream vs cool-white chroma guard:
+// Removes 100% of warm studio cream & soft floor shadow while keeping white shoes/socks/shirts 100% solid!
 function cutoutCatalogImage(img, itemOrCat) {
   if (!img || !img.width || !img.height) return null;
   const item = typeof itemOrCat === 'object' && itemOrCat ? itemOrCat : { category: itemOrCat || '' };
   const category = item.category || '';
   const hay = itemHaystack(item);
-  const isLightItem =
-    /бел|молоч|крем|слонов|айвори|бежев|светл|серебр|жемчуг/.test(hay) ||
+  const isPureWhiteItem =
+    /бел|молоч|слонов|айвори|жемчуг|серебр/.test(hay) ||
     isVeryLightHex(item.color_hex);
 
   const maxDim = 560;
@@ -3225,11 +3231,11 @@ function cutoutCatalogImage(img, itemOrCat) {
   }
   const d = imgData.data;
 
-  // Average 4 corner patches (4x4 each) to model the exact warm studio lighting gradient (#F7F3EE)
+  // Sample 4 corner patches (6x6 each) + 4 edge midpoints to model studio cream lighting accurately
   const samplePatch = (sx, sy) => {
     let r = 0, g = 0, b = 0, cnt = 0;
-    for (let dy = 0; dy < 4; dy++) {
-      for (let dx = 0; dx < 4; dx++) {
+    for (let dy = 0; dy < 6; dy++) {
+      for (let dx = 0; dx < 6; dx++) {
         const px = Math.min(w - 1, Math.max(0, sx + dx));
         const py = Math.min(h - 1, Math.max(0, sy + dy));
         const idx = (py * w + px) * 4;
@@ -3240,9 +3246,9 @@ function cutoutCatalogImage(img, itemOrCat) {
   };
 
   const cTL = samplePatch(2, 2);
-  const cTR = samplePatch(w - 6, 2);
-  const cBL = samplePatch(2, h - 6);
-  const cBR = samplePatch(w - 6, h - 6);
+  const cTR = samplePatch(w - 8, 2);
+  const cBL = samplePatch(2, h - 8);
+  const cBR = samplePatch(w - 8, h - 8);
 
   const bgRgbAt = (x, y) => {
     const u = x / Math.max(1, w - 1);
@@ -3262,24 +3268,21 @@ function cutoutCatalogImage(img, itemOrCat) {
     return Math.sqrt(dr * dr + dg * dg + db * db);
   };
 
-  // Chroma guard: pure/cool white sneakers, socks, shirts are noticeably COOLER (R-B smaller) than warm studio cream (#F7F3EE)!
+  // Chroma guard: studio backdrop is warm cream (R - B = +7..+20); cool/pure white shoes & socks have R - B <= +3!
+  // Never reject bright studio corners — ONLY protect pixels noticeably COOLER than the warm cream backdrop.
   const isProtectedWhiteGarment = (x, y) => {
-    const [bgR, bgG, bgB] = bgRgbAt(x, y);
+    if (!isPureWhiteItem) return false;
+    const [bgR, , bgB] = bgRgbAt(x, y);
     const bgWarmth = bgR - bgB;
-    if (bgWarmth < 4.5) return false; // only applies when backdrop is warm cream
+    if (bgWarmth < 6) return false;
     const idx = (y * w + x) * 4;
     const r = d[idx], g = d[idx + 1], b = d[idx + 2];
     const pxWarmth = r - b;
     const bright = (r + g + b) / 3;
-    // Cool/pure white or light grey pixel on a warm cream backdrop = garment, NEVER background!
-    if (bright >= 218 && bgWarmth - pxWarmth >= 4.2) return true;
-    // Brighter than the studio cream backdrop itself = highlight on white shoe/shirt!
-    const bgBright = (bgR + bgG + bgB) / 3;
-    if (bright > bgBright + 3.5) return true;
-    return false;
+    return bright >= 182 && bgWarmth - pxWarmth >= 5.5;
   };
 
-  const runFloodFill = (tol, shadowPad, maxEdgeStep) => {
+  const runFloodFill = (tol, shadowTol, maxStep) => {
     const bgMask = new Uint8Array(w * h);
     const queue = new Int32Array(w * h);
     let qHead = 0, qTail = 0;
@@ -3287,7 +3290,7 @@ function cutoutCatalogImage(img, itemOrCat) {
     const trySeed = (x, y) => {
       const p = y * w + x;
       if (bgMask[p]) return;
-      if (!isProtectedWhiteGarment(x, y) && bgDistAt(x, y) <= tol) {
+      if (!isProtectedWhiteGarment(x, y) && bgDistAt(x, y) <= tol + 4) {
         bgMask[p] = 1;
         queue[qTail++] = p;
       }
@@ -3309,16 +3312,22 @@ function cutoutCatalogImage(img, itemOrCat) {
         if (bgMask[np]) return;
         if (isProtectedWhiteGarment(nx, ny)) return;
         const ni = np * 4;
-        const step = Math.abs(d[ni] - r0) + Math.abs(d[ni + 1] - g0) + Math.abs(d[ni + 2] - b0);
-        // Edge-gradient barrier: a sharp jump in color marks the garment's real silhouette edge!
-        if (step >= maxEdgeStep) return;
+        const nr = d[ni], ng = d[ni + 1], nb = d[ni + 2];
+        const step = Math.abs(nr - r0) + Math.abs(ng - g0) + Math.abs(nb - b0);
         const distBg = bgDistAt(nx, ny);
-        if (distBg <= tol) {
+        if (distBg <= tol && step <= maxStep) {
           bgMask[np] = 1;
           queue[qTail++] = np;
-        } else if (shadowPad > 0 && distBg <= tol + shadowPad && step <= 8) {
-          bgMask[np] = 1;
-          queue[qTail++] = np;
+        } else if (distBg <= shadowTol && step <= 11) {
+          // Smoothly remove soft warm studio drop-shadow right under shoes/garments without biting into the item!
+          const [bgR, bgG, bgB] = bgRgbAt(nx, ny);
+          const bgWarm = bgR - bgB;
+          const pxWarm = nr - nb;
+          const isWarmNeutralShadow = (nr + ng + nb) / 3 >= 175 && Math.abs(pxWarm - bgWarm) <= 8;
+          if (isWarmNeutralShadow) {
+            bgMask[np] = 1;
+            queue[qTail++] = np;
+          }
         }
       };
 
@@ -3328,15 +3337,19 @@ function cutoutCatalogImage(img, itemOrCat) {
       checkNbr(x, y + 1);
     }
 
-    // ONLY clear enclosed handle holes inside dark/colored bags (NEVER inside white/light items, shoes, or accessories!)
-    if (category === 'bag' && !isLightItem) {
-      const holeTol = Math.min(9, tol * 0.65);
-      const maxHoleY = Math.floor(h * 0.56);
-      for (let y = 2; y < maxHoleY; y++) {
-        for (let x = 2; x < w - 2; x++) {
+    // Clear enclosed studio-cream pockets (bag handles, dress straps, gaps between shoe/pant legs, scarf loops)
+    if (!isPureWhiteItem || category === 'bag' || category === 'shoes') {
+      const holeTol = isPureWhiteItem ? 11 : 17;
+      for (let y = 3; y < h - 3; y++) {
+        for (let x = 3; x < w - 3; x++) {
           const p = y * w + x;
-          if (!bgMask[p] && !isProtectedWhiteGarment(x, y) && bgDistAt(x, y) <= holeTol) {
-            bgMask[p] = 1;
+          if (bgMask[p] || isProtectedWhiteGarment(x, y)) continue;
+          const dist = bgDistAt(x, y);
+          if (dist <= holeTol) {
+            const idx = p * 4;
+            const [bgR, , bgB] = bgRgbAt(x, y);
+            const warmDiff = Math.abs((d[idx] - d[idx + 2]) - (bgR - bgB));
+            if (warmDiff <= 5) bgMask[p] = 1;
           }
         }
       }
@@ -3345,19 +3358,35 @@ function cutoutCatalogImage(img, itemOrCat) {
     return { bgMask, bgCount: qTail };
   };
 
-  // Much safer adaptive tolerances for white/light items so white shoes & shirts stay 100% intact and solid!
-  let tol = isLightItem ? 10.5 : 15.5;
-  let shadowPad = isLightItem ? 1.5 : 5.5;
-  let maxEdgeStep = isLightItem ? 9 : 14;
-  let { bgMask, bgCount } = runFloodFill(tol, shadowPad, maxEdgeStep);
-  if (bgCount > w * h * 0.80) {
-    tol = isLightItem ? 7.5 : 10.5;
-    shadowPad = 0;
-    maxEdgeStep = 7;
-    ({ bgMask, bgCount } = runFloodFill(tol, shadowPad, maxEdgeStep));
+  // Real studio cream tolerance (handles #F7F3EE + natural lighting gradient + soft contact shadow!)
+  let tol = isPureWhiteItem ? 18 : 24;
+  let shadowTol = isPureWhiteItem ? 26 : 36;
+  let maxStep = isPureWhiteItem ? 18 : 28;
+  let { bgMask, bgCount } = runFloodFill(tol, shadowTol, maxStep);
+  if (bgCount > w * h * 0.86) {
+    tol = isPureWhiteItem ? 12 : 16;
+    shadowTol = tol + 6;
+    maxStep = 14;
+    ({ bgMask, bgCount } = runFloodFill(tol, shadowTol, maxStep));
   }
 
-  // Morphological closing guard: if a light item still had a tiny 1px notch eaten from its silhouette, keep interior 100% opaque!
+  // 1px fringe erosion for non-white garments to eliminate pale cream halo around dark clothes
+  if (!isPureWhiteItem) {
+    const erode = new Uint8Array(bgMask);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const p = y * w + x;
+        if (bgMask[p]) continue;
+        const touches = bgMask[p - 1] || bgMask[p + 1] || bgMask[p - w] || bgMask[p + w];
+        if (touches && bgDistAt(x, y) <= shadowTol + 14) {
+          erode[p] = 1;
+        }
+      }
+    }
+    bgMask = erode;
+  }
+
+  // Apply clean alpha + soft edge feathering + guaranteed opaque garment interior
   let minX = w, minY = h, maxX = 0, maxY = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -3366,7 +3395,6 @@ function cutoutCatalogImage(img, itemOrCat) {
       if (bgMask[p]) {
         d[idx + 3] = 0;
       } else {
-        // Interior pixels are ALWAYS 100% solid opaque (alpha = 255) so overlapping dark items NEVER bleed through!
         const touchesBg =
           (x > 0 && bgMask[p - 1]) ||
           (x < w - 1 && bgMask[p + 1]) ||
@@ -3374,13 +3402,13 @@ function cutoutCatalogImage(img, itemOrCat) {
           (y < h - 1 && bgMask[p + w]);
         if (touchesBg) {
           const dist = bgDistAt(x, y);
-          const minRimAlpha = isLightItem ? 150 : 60;
-          const alpha = Math.max(minRimAlpha, Math.min(255, Math.round(((dist - tol * 0.4) / 10) * 255)));
+          const minRim = isPureWhiteItem ? 165 : 95;
+          const alpha = Math.max(minRim, Math.min(255, Math.round(((dist - tol * 0.45) / 14) * 255)));
           d[idx + 3] = alpha;
         } else {
           d[idx + 3] = 255;
         }
-        if (d[idx + 3] > 35) {
+        if (d[idx + 3] > 40) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -3406,9 +3434,11 @@ function cutoutCatalogImage(img, itemOrCat) {
   return trimmed;
 }
 
-function drawCutoutFitted(ctx, cutout, box, rotDeg = 0) {
+function drawCutoutFitted(ctx, cutout, box, rotDeg = 0, maxCap = null) {
   if (!cutout || !cutout.width || !cutout.height) return;
-  const scale = Math.min(box.w / cutout.width, box.h / cutout.height);
+  const effW = maxCap?.maxW ? Math.min(box.w, maxCap.maxW) : box.w;
+  const effH = maxCap?.maxH ? Math.min(box.h, maxCap.maxH) : box.h;
+  const scale = Math.min(effW / cutout.width, effH / cutout.height);
   const dw = cutout.width * scale;
   const dh = cutout.height * scale;
   const cx = box.x + box.w / 2;
@@ -3417,66 +3447,103 @@ function drawCutoutFitted(ctx, cutout, box, rotDeg = 0) {
   ctx.save();
   ctx.translate(cx, cy);
   if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
-  ctx.shadowColor = 'rgba(52, 42, 38, 0.11)';
-  ctx.shadowBlur = 20;
-  ctx.shadowOffsetY = 8;
+  ctx.shadowColor = 'rgba(52, 42, 38, 0.10)';
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 7;
   ctx.drawImage(cutout, -dw / 2, -dh / 2, dw, dh);
   ctx.restore();
 }
 
-function isTallHeroDetail(item) {
+// Realistic physical proportions on a 1080x1350 flat-lay canvas!
+// T-shirt/sweater ~490px, Scarf ~360px, Umbrella ~320px, Shoes ~275px, Socks ~205px, Perfume ~205px, Claw clip/earrings ~140px!
+function getDetailPhysicalCap(item) {
   const slot = getAccessorySubSlot(item);
-  return slot === 'umbrella' || slot === 'scarf' || slot === 'perfume';
+  const hay = itemHaystack(item);
+  if (slot === 'scarf' || /шарф|платок/.test(hay)) return { maxW: 360, maxH: 375, tier: 3 };
+  if (slot === 'umbrella') return { maxW: 260, maxH: 335, tier: 3 };
+  if (slot === 'socks') {
+    const isKneeHigh = /гольф|длинн|высок/.test(hay);
+    return { maxW: 190, maxH: isKneeHigh ? 245 : 200, tier: 2 };
+  }
+  if (slot === 'perfume') return { maxW: 175, maxH: 215, tier: 2 };
+  if (slot === 'optical_glasses' || slot === 'sunglasses') return { maxW: 205, maxH: 135, tier: 2 };
+  if (slot === 'belt') return { maxW: 235, maxH: 185, tier: 2 };
+  if (slot === 'hat') return { maxW: 225, maxH: 195, tier: 2 };
+  if (slot === 'hair') return { maxW: 145, maxH: 145, tier: 1 };
+  if (slot === 'earrings' || slot === 'necklace' || slot === 'jewelry') return { maxW: 145, maxH: 150, tier: 1 };
+  // Extra garment (if user manually added an extra top/outerwear)
+  if (item.category === 'top' || item.category === 'outerwear') return { maxW: 360, maxH: 360, tier: 3 };
+  return { maxW: 175, maxH: 175, tier: 1 };
 }
 
 function drawDetailsEditorialZone(ctx, cutouts, detailPieces, zone) {
   if (!detailPieces.length) return;
-  // Sort so tall hero items (umbrella, scarf, perfume) get the largest tall slots first!
-  const sorted = [...detailPieces].sort((a, b) => Number(isTallHeroDetail(b)) - Number(isTallHeroDetail(a)));
-  const n = sorted.length;
+  // Sort largest physical items first (scarf / umbrella -> socks / perfume / glasses -> hair clips / jewelry)
+  const enriched = detailPieces
+    .map((item) => ({ item, cap: getDetailPhysicalCap(item) }))
+    .sort((a, b) => b.cap.tier - a.cap.tier || b.cap.maxH - a.cap.maxH);
 
+  const n = enriched.length;
   if (n === 1) {
-    drawCutoutFitted(ctx, cutouts.get(sorted[0].id), { x: zone.x + 20, y: zone.y + 10, w: zone.w - 40, h: zone.h - 20 }, -1.5);
+    drawCutoutFitted(ctx, cutouts.get(enriched[0].item.id), zone, -1.5, enriched[0].cap);
     return;
   }
 
   if (n === 2) {
-    // 2 generous tall side-by-side editorial slots (perfume/umbrella/scarf render ~320-410px tall, never tiny!)
-    const colW = (zone.w - 16) / 2;
-    drawCutoutFitted(ctx, cutouts.get(sorted[0].id), { x: zone.x, y: zone.y + 6, w: colW, h: zone.h - 12 }, -2);
-    drawCutoutFitted(ctx, cutouts.get(sorted[1].id), { x: zone.x + colW + 16, y: zone.y + 6, w: colW, h: zone.h - 12 }, 2);
-    return;
-  }
-
-  if (n === 3 && isTallHeroDetail(sorted[0])) {
-    // Asymmetric Pinterest flat-lay: tall hero (umbrella/scarf/perfume) gets full left column height, other 2 stack generously on the right!
-    const leftW = Math.round(zone.w * 0.46);
-    const rightX = zone.x + leftW + 14;
+    const bigFirst = enriched[0].cap.tier >= 3 && enriched[1].cap.tier <= 2;
+    const split = bigFirst ? 0.6 : 0.5;
+    const leftW = Math.round((zone.w - 14) * split);
     const rightW = zone.w - leftW - 14;
-    const halfH = Math.round((zone.h - 12) / 2);
-    drawCutoutFitted(ctx, cutouts.get(sorted[0].id), { x: zone.x, y: zone.y, w: leftW, h: zone.h }, -2);
-    drawCutoutFitted(ctx, cutouts.get(sorted[1].id), { x: rightX, y: zone.y, w: rightW, h: halfH }, 1.5);
-    drawCutoutFitted(ctx, cutouts.get(sorted[2].id), { x: rightX, y: zone.y + halfH + 12, w: rightW, h: halfH }, -1.5);
+    drawCutoutFitted(ctx, cutouts.get(enriched[0].item.id), { x: zone.x, y: zone.y, w: leftW, h: zone.h }, -2, enriched[0].cap);
+    drawCutoutFitted(ctx, cutouts.get(enriched[1].item.id), { x: zone.x + leftW + 14, y: zone.y, w: rightW, h: zone.h }, 2, enriched[1].cap);
     return;
   }
 
-  // 3..6 details: generous 2-col or 3-col grid with big breathing room (each slot ~220-265px tall!)
+  if (n >= 3 && enriched[0].cap.tier >= 3) {
+    // Large hero detail (scarf / umbrella) gets the big tall left column; smaller details stack neatly on the right!
+    const leftW = Math.round(zone.w * 0.50);
+    const rightX = zone.x + leftW + 12;
+    const rightW = zone.w - leftW - 12;
+    drawCutoutFitted(ctx, cutouts.get(enriched[0].item.id), { x: zone.x, y: zone.y, w: leftW, h: zone.h }, -2, enriched[0].cap);
+
+    const rest = enriched.slice(1);
+    const cols = rest.length >= 3 ? 2 : 1;
+    const rows = Math.ceil(rest.length / cols);
+    const gap = 10;
+    const cw = (rightW - gap * (cols - 1)) / cols;
+    const ch = (zone.h - gap * (rows - 1)) / rows;
+    rest.forEach((entry, idx) => {
+      const r = Math.floor(idx / cols);
+      const col = idx % cols;
+      drawCutoutFitted(
+        ctx,
+        cutouts.get(entry.item.id),
+        { x: rightX + col * (cw + gap), y: zone.y + r * (ch + gap), w: cw, h: ch },
+        idx % 2 === 0 ? 1.8 : -1.8,
+        entry.cap
+      );
+    });
+    return;
+  }
+
+  // Balanced 2-col or 3-col grid where EVERY item obeys its true physical max size (claw clip stays small, perfume/socks medium!)
   const cols = n <= 4 ? 2 : 3;
   const rows = Math.ceil(n / cols);
-  const gap = 12;
+  const gap = 10;
   const cellW = (zone.w - gap * (cols - 1)) / cols;
   const cellH = (zone.h - gap * (rows - 1)) / rows;
-  sorted.forEach((a, idx) => {
+  enriched.forEach((entry, idx) => {
     const r = Math.floor(idx / cols);
     const col = idx % cols;
     const isLastSingle = idx === n - 1 && n % cols === 1;
-    const drawW = isLastSingle ? cellW * 1.35 : cellW;
+    const drawW = isLastSingle ? cellW * 1.3 : cellW;
     const drawX = isLastSingle ? zone.x + (zone.w - drawW) / 2 : zone.x + col * (cellW + gap);
     drawCutoutFitted(
       ctx,
-      cutouts.get(a.id),
+      cutouts.get(entry.item.id),
       { x: drawX, y: zone.y + r * (cellH + gap), w: drawW, h: cellH },
-      idx % 2 === 0 ? -1.8 : 1.8
+      idx % 2 === 0 ? -1.8 : 1.8,
+      entry.cap
     );
   });
 }
@@ -4267,10 +4334,25 @@ function runShopIdeas(mode, query = '', append = false) {
   // ====================================================================
   const items = state.items;
   const sp = state.profile?.style_profile || {};
-  const height = Number(sp.height_cm) || 0;
+  const height = Number(sp.height_cm ?? sp.height ?? 0);
+  const bodyStr = String(sp.body_type || sp.body || '').toLowerCase();
   const isPetite = height > 0 && height <= 163;
+  const isHourglassPear = bodyStr.includes('песоч') || bodyStr.includes('груша');
   const matchAny = (fn) => items.filter(fn);
   const has = (fn) => items.some(fn);
+
+  // Filter out ideas that shorten petite height (<= 160 cm) or hide waist on hourglass/pear!
+  const ideaFitsBodyProfile = (g) => {
+    const t = `${g.title || ''} ${g.lookVibe || ''} ${g.why_fits_you || ''}`.toLowerCase();
+    if (isPetite) {
+      if (/длинное прямое.*пальто|макси-юбк|миди\/макси|большая.*хобо|гигантск|длинный оверсайз|в пол/.test(t)) return false;
+      if (height <= 156 && /джинсовая миди|гетры|бесформенн/.test(t)) return false;
+    }
+    if (isHourglassPear) {
+      if (/оверсайз-рубашк|свободный мешк|прямой балахон|бесформенн/.test(t)) return false;
+    }
+    return true;
+  };
 
   const jeansCnt = matchAny(isJeans).length;
   const blazersCnt = matchAny(isBlazer).length;
@@ -4402,13 +4484,13 @@ function runShopIdeas(mode, query = '', append = false) {
     {
       need: !hasLightShirt,
       priority: 80,
-      title: 'Белая или голубая рубашка для многослойности',
+      title: isPetite ? 'Приталенная белая или голубая рубашка (в слойку и заправлять)' : 'Белая или голубая рубашка для многослойности',
       category: 'top',
       color_hex: '#DCE6F0',
       hints: ['джинс', 'свитер', 'пиджак', 'кеды'],
-      lookVibe: 'свежий слоистый образ (рубашка под свитер с выглядывающим воротником!) круглый год',
-      why_fits_you: 'Светлая рубашка — главный ключ к многослойным лукам с твоей доски Pinterest.',
-      q: 'women white light blue oversized cotton poplin shirt'
+      lookVibe: isPetite ? 'подчёркивает талию, не создаёт мешка при 153 см и идеально торчит воротником из-под свитера' : 'свежий слоистый образ (рубашка под свитер с выглядывающим воротником!) круглый год',
+      why_fits_you: 'Светлая аккуратная рубашка — главный ключ к многослойным лукам с твоей доски Pinterest без лишнего объёма.',
+      q: isPetite ? 'women white light blue fitted petite cotton poplin shirt' : 'women white light blue oversized cotton poplin shirt'
     },
     {
       need: !hasBelt,
@@ -4554,68 +4636,68 @@ function runShopIdeas(mode, query = '', append = false) {
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 79,
-      title: 'Замшевая куртка-бомбер или жакет (кэмел / шоколад)',
+      title: isPetite ? 'Укороченная замшевая куртка-бомбер по талии (кэмел / шоколад)' : 'Замшевая куртка-бомбер или жакет (кэмел / шоколад)',
       category: 'outerwear',
       color_hex: '#8C6244',
       hints: ['джинс', 'молоч', 'кеды', 'кроссов'],
-      lookVibe: 'главный хит Pinterest сейчас — тёплая фактура замши делает даже базовые джинсы и футболку люксом',
-      why_fits_you: 'Замшевая куртка мягче кожанки и идеально дружит с твоими бежевыми NB 530, Converse 70 и вельветовой сумкой.',
-      q: 'women brown camel faux suede bomber jacket'
+      lookVibe: isPetite ? 'садится ровно на талию, вытягивает ноги и делает базовые джинсы люксом' : 'главный хит Pinterest сейчас — тёплая фактура замши делает даже базовые джинсы и футболку люксом',
+      why_fits_you: 'Укороченная замшевая куртка подчёркивает талию и идеально дружит с твоими бежевыми NB 530 и Converse 70.',
+      q: isPetite ? 'women cropped brown camel faux suede bomber jacket' : 'women brown camel faux suede bomber jacket'
     },
     {
       need: true,
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 75,
-      title: 'Костюмный жилет на пуговицах (молочный / графит)',
+      title: isHourglassPear ? 'Приталенный костюмный жилет на пуговицах (подчёркивает талию)' : 'Костюмный жилет на пуговицах (молочный / графит)',
       category: 'top',
       color_hex: '#DFD6C7',
       hints: ['джинс', 'пиджак', 'слингбэк', 'кеды'],
-      lookVibe: 'в израильскую жару носишь соло с широкими джинсами, а в прохладу — поверх футболки или рубашки',
-      why_fits_you: 'Мега-ходовая вещь для климата Израиля: выглядит дороже обычной майки, а по комфорту такая же лёгкая.',
-      q: 'women tailored waistcoat vest top cream grey'
+      lookVibe: 'идеально садится по талии с высокой посадкой — подчёркивает стройность и вытягивает силуэт',
+      why_fits_you: 'Мега-ходовая вещь для климата Израиля и твоей фигуры песочные часы/груша.',
+      q: 'women fitted tailored waistcoat vest top cream grey'
     },
     {
       need: true,
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 73,
-      title: 'Ретро-кроссовки Adidas Samba / Spezial (бордовые или замша)',
-      category: 'shoes',
-      color_hex: '#6B242B',
-      hints: ['джинс', 'бомбер', 'кардиган', 'свитшот'],
-      lookVibe: 'тонкая подошва и винтажный силуэт — супер под твои широкие джинсы-баллоны и бойфренды',
-      why_fits_you: 'У тебя уже есть объёмные NB 530 и высокие кеды, а аккуратные низкие замшевые ретро-кроссовки дают совсем другой силуэт.',
-      q: 'women adidas gazelle spezial burgundy brown suede'
+      title: 'Джинсы-клёш от колена или прямые с высокой талией',
+      category: 'bottom',
+      color_hex: '#3A5373',
+      hints: ['лонгслив', 'ботильон', 'слингбэк', 'корсет'],
+      lookVibe: 'лучший фасон на 153 см и песочные часы/грушу: обнимают талию и бёдра и визуально добавляют +5 см к ногам',
+      why_fits_you: 'С высокой талией и твоими ботильонами/платформой ноги выглядят бесконечно длинными, а талия — ещё тоньше.',
+      q: 'women petite high waist flare bootcut jeans dark blue'
     },
     {
       need: true,
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 71,
-      title: 'Мягкая замшевая сумка-хобо (шоколад / тауп)',
+      title: isPetite ? 'Средняя структурированная замшевая сумка (шоколад / тауп)' : 'Мягкая замшевая сумка-хобо (шоколад / тауп)',
       category: 'bag',
       color_hex: '#7A543E',
       hints: ['полупальто', 'пиджак', 'джинс', 'свитер'],
-      lookVibe: 'расслабленный дорогой образ на пары и в кафе — и мягкая, и вместительная под iPad',
-      why_fits_you: 'Сумки из мягкой замши сейчас везде на Pinterest и круто разбавляют гладкую кожу.',
-      q: 'women brown suede slouchy hobo tote bag large'
+      lookVibe: isPetite ? 'идеальный пропорциональный размер для 153 см — не выглядит огромным баулом' : 'расслабленный дорогой образ на пары и в кафе — и мягкая, и вместительная под iPad',
+      why_fits_you: 'Тёплая замша разбавляет гладкую кожу и держит аккуратные пропорции под твой рост.',
+      q: isPetite ? 'women medium brown suede structured shoulder bag' : 'women brown suede slouchy hobo tote bag large'
     },
     {
       need: true,
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 69,
-      title: 'Льняные широкие брюки на жару (молочные / песочные)',
+      title: isPetite ? 'Льняные прямые брюки с высокой талией на жару' : 'Льняные широкие брюки на жару (молочные / песочные)',
       category: 'bottom',
       color_hex: '#EAE0CE',
       hints: ['майк', 'топ', 'шоколад', 'кеды'],
-      lookVibe: 'спасение в израильские +32°: продуваются лучше шорт, а выглядят как отпуск на юге Италии',
-      why_fits_you: 'На жару лёгкие льняные брюки идеально с твоими шоколадными и чёрными топами.',
-      q: 'women wide leg linen trousers cream beige summer'
+      lookVibe: 'высокая талия подчёркивает изгибы и не съедает рост, а в +32° в них прохладнее, чем в шортах',
+      why_fits_you: 'Лёгкие льняные брюки идеально с твоими приталенными шоколадными и чёрными топами.',
+      q: isPetite ? 'women petite high waist straight linen trousers cream beige' : 'women wide leg linen trousers cream beige summer'
     },
     {
-      need: true,
+      need: !isPetite,
       kind: 'trend',
       badge: '🔥 Тренд сейчас',
       priority: 67,
@@ -4626,6 +4708,19 @@ function runShopIdeas(mode, query = '', append = false) {
       lookVibe: 'удобна как джинсы, а силуэт женственный — и с ботильонами, и с белыми кедами',
       why_fits_you: 'Самая носибельная юбка на каждый день в универ — не мнётся и дружит со всеми твоими верхами.',
       q: 'women denim midi skirt front slit'
+    },
+    {
+      need: isPetite,
+      kind: 'trend',
+      badge: '🔥 Тренд сейчас',
+      priority: 67,
+      title: 'Джинсовая мини-юбка А-силуэта с высокой посадкой',
+      category: 'bottom',
+      color_hex: '#5D7DA3',
+      hints: ['лонгслив', 'кардиган', 'ботильон', 'кеды'],
+      lookVibe: 'открывает ноги, подчёркивает тонкую талию и бёдра и круто вытягивает рост 153 см',
+      why_fits_you: 'В отличие от тяжёлой миди, мини с высокой талией вообще не режет рост и шикарно сидит на песочных часах/груше.',
+      q: 'women high waist a-line denim mini skirt'
     },
     {
       need: true,
@@ -4782,13 +4877,16 @@ function runShopIdeas(mode, query = '', append = false) {
   const merged = [...realGaps, ...pinterestIdeas, ...dynamicSanzo];
 
   const dismissed = getDismissedIdeas();
+  const wishedTitles = new Set((state.profile?.wishlist || []).map((w) => String(w.title || '').trim().toLowerCase()));
   const alreadyShown = new Set((state.ideasResults || []).map((r) => r.title));
   const filterKind = state.ideasFilter || 'all';
 
-  // Deduplicate by title across sources
+  // Deduplicate by title across sources AND exclude anything already in wishlist or unfitting for body/height!
   const seenTitle = new Set();
   let activePool = merged.filter((g) => {
-    if (!g.need || dismissed.has(g.title) || seenTitle.has(g.title)) return false;
+    const lowTitle = String(g.title || '').trim().toLowerCase();
+    if (!g.need || dismissed.has(g.title) || wishedTitles.has(lowTitle) || seenTitle.has(g.title)) return false;
+    if (!ideaFitsBodyProfile(g)) return false;
     if (filterKind !== 'all' && g.kind !== filterKind) return false;
     seenTitle.add(g.title);
     return true;
@@ -5054,7 +5152,8 @@ $('ideas-list').addEventListener('click', (e) => {
 
   const btn = e.target.closest('[data-toggle-wish]');
   if (!btn) return;
-  const idea = state.ideasResults[Number(btn.dataset.toggleWish)];
+  const idx = Number(btn.dataset.toggleWish);
+  const idea = state.ideasResults[idx];
   if (!idea) return;
   const list = [...(state.profile?.wishlist || [])];
   const existsIdx = list.findIndex((w) => w.title === idea.title && w.asos_url === idea.asos_url);
@@ -5063,9 +5162,20 @@ $('ideas-list').addEventListener('click', (e) => {
     showToast('Убрала из вишлиста');
   } else {
     list.unshift(idea);
-    showToast('Сохранила в вишлист 💖');
+    // Remove from Ideas feed immediately & replace with the next fresh unseen idea (never show wishlisted items again!)
+    const dismissed = getDismissedIdeas();
+    const wishedLow = new Set(list.map((w) => String(w.title || '').trim().toLowerCase()));
+    const shownTitles = new Set(state.ideasResults.map((r) => r.title));
+    currentIdeasPool = currentIdeasPool.filter((g) => !dismissed.has(g.title) && !wishedLow.has(String(g.title || '').trim().toLowerCase()));
+    const replacementRaw = currentIdeasPool.find((g) => !shownTitles.has(g.title));
+    if (replacementRaw) {
+      state.ideasResults[idx] = buildIdeaCardObj(replacementRaw, Math.floor(Math.random() * 4));
+    } else {
+      state.ideasResults.splice(idx, 1);
+    }
+    showToast('Сохранила в вишлист 💖 и подставила свежую идею');
   }
-  persistWishlist(list.slice(0, 30));
+  persistWishlist(list.slice(0, 40));
 });
 
 $('wishlist-list').addEventListener('click', (e) => {
