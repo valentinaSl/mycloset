@@ -2251,6 +2251,9 @@ function swapSingleItemInOutfit(itemId) {
   const target = byId.get(itemId);
   if (!target) return;
 
+  const targetIdx = current.item_ids.indexOf(itemId);
+  if (targetIdx < 0) return;
+
   // If user swaps the anchored item itself, release the anchor lock cleanly
   if (state.anchorItemId === itemId) {
     state.anchorItemId = null;
@@ -2258,23 +2261,45 @@ function swapSingleItemInOutfit(itemId) {
   }
 
   const others = current.item_ids
-    .filter((id) => id !== itemId)
+    .filter((_, i) => i !== targetIdx)
     .map((id) => byId.get(id))
     .filter(Boolean);
+  const otherIds = new Set(others.map((o) => o.id));
 
   const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
   const occasion = state.occasion;
   const c = parseMoodConstraints($('mood-input')?.value || '');
   const cleanItems = state.items.filter((i) => !i.in_laundry);
 
-  // Strict candidates first (respecting weather + occasion + wishes + layer rules)
+  // Strict category & sub-category lock: hair <-> hair, socks <-> socks, jewelry <-> jewelry, perfume <-> perfume!
+  const targetDisplayCat = getDisplayCategoryKey(target);
+  const targetSubSlot = target.category === 'accessory' ? getAccessorySubSlot(target) : null;
+  const matchesExactRole = (cand) => {
+    if (cand.id === itemId || otherIds.has(cand.id)) return false;
+    if (cand.category !== target.category) return false;
+    if (target.category === 'accessory') {
+      if (getDisplayCategoryKey(cand) !== targetDisplayCat) return false;
+      // Within 'jewelry' or 'accessory' (other), prefer exact sub-slot match when possible (earrings <-> earrings, scarf <-> scarf)
+      if (targetSubSlot === 'socks' || targetSubSlot === 'hair' || targetSubSlot === 'perfume' || targetSubSlot === 'optical_glasses' || targetSubSlot === 'umbrella' || targetSubSlot === 'scarf' || targetSubSlot === 'belt' || targetSubSlot === 'hat' || targetSubSlot === 'sunglasses') {
+        if (getAccessorySubSlot(cand) !== targetSubSlot) return false;
+      }
+    }
+    return true;
+  };
+
+  // Strict candidates first (respecting exact sub-category + weather + occasion + wishes + layer rules)
   let candidates = cleanItems.filter(
     (cand) =>
-      cand.id !== itemId &&
-      cand.category === target.category &&
+      matchesExactRole(cand) &&
       passesHardConstraints(cand, c, slice, occasion) &&
       !isLayerConflict(others, cand)
   );
+
+  // Keep earrings <-> earrings & necklace <-> necklace when another exists in that exact jewelry sub-slot
+  if (target.category === 'accessory' && (targetSubSlot === 'earrings' || targetSubSlot === 'necklace')) {
+    const exactJewelry = candidates.filter((cand) => getAccessorySubSlot(cand) === targetSubSlot);
+    if (exactJewelry.length) candidates = exactJewelry;
+  }
 
   // Keep uni bag volume rule when swapping a bag (unless no other large bag exists)
   if (target.category === 'bag' && occasion === 'универ' && !c.requireSmallBag) {
@@ -2293,31 +2318,17 @@ function swapSingleItemInOutfit(itemId) {
     }
   }
 
-  // Keep accessory sub-roles distinct when swapping (perfume <-> perfume, optical glasses <-> optical glasses, scarf <-> scarf, hair/jewelry <-> same style vibe)
-  if (target.category === 'accessory') {
-    if (isPerfume(target)) {
-      candidates = candidates.filter(isPerfume);
-    } else if (isOpticalGlasses(target)) {
-      candidates = candidates.filter(isOpticalGlasses);
-    } else if (isColdOnlyAccessory(target)) {
-      const colds = candidates.filter(isColdOnlyAccessory);
-      if (colds.length) candidates = colds;
-    } else {
-      candidates = candidates.filter((cand) => isStyleDetailAccessory(cand) && accessoryFitsOutfitContext(cand, others, occasion, slice));
-    }
+  // Style vibe filter for detail accessories (never jump categories even if strict vibe leaves 0!)
+  if (target.category === 'accessory' && !isPerfume(target) && !isOpticalGlasses(target) && !isColdOnlyAccessory(target)) {
+    const vibeMatched = candidates.filter((cand) => accessoryFitsOutfitContext(cand, others, occasion, slice));
+    if (vibeMatched.length) candidates = vibeMatched;
   }
 
-  // Gentle fallback if weather cutoff left 0 options (still strictly obeys user's explicit forbids & layer conflict!)
+  // Gentle fallback if weather/vibe cutoff left 0 options — STILL strictly obeys exact sub-category, no duplicates & user forbids!
   if (!candidates.length) {
     candidates = cleanItems.filter((cand) => {
-      if (cand.id === itemId || cand.category !== target.category) return false;
+      if (!matchesExactRole(cand)) return false;
       if (isLayerConflict(others, cand)) return false;
-      if (target.category === 'accessory') {
-        if (isPerfume(target) && !isPerfume(cand)) return false;
-        if (!isPerfume(target) && isPerfume(cand)) return false;
-        if (isOpticalGlasses(target) && !isOpticalGlasses(cand)) return false;
-        if (!isOpticalGlasses(target) && isOpticalGlasses(cand)) return false;
-      }
       if (c.forbidHeels && cand.category === 'shoes' && isHeels(cand)) return false;
       if (c.forbidBag && cand.category === 'bag') return false;
       if (c.forbidShorts && isShorts(cand)) return false;
@@ -2327,7 +2338,7 @@ function swapSingleItemInOutfit(itemId) {
   }
 
   if (!candidates.length) {
-    showToast(`В шкафу пока нет другой чистой вещи (${CAT_LABELS[target.category] || 'этой категории'})`, 2600);
+    showToast(`В шкафу пока нет другой чистой вещи (${getDisplayCategoryLabel(target)})`, 2600);
     return;
   }
 
@@ -2337,13 +2348,7 @@ function swapSingleItemInOutfit(itemId) {
         ? 'outerwear_coat'
         : 'outerwear_mid'
       : target.category === 'accessory'
-      ? isPerfume(target)
-        ? 'accessory_perfume'
-        : isOpticalGlasses(target)
-        ? 'accessory_glasses'
-        : isColdOnlyAccessory(target)
-        ? 'accessory_cold'
-        : `accessory_${getAccessorySubSlot(target)}`
+      ? `accessory_${targetDisplayCat}_${targetSubSlot || 'item'}`
       : `${target.category}`;
   if (!state.swapTried[roleKey]) state.swapTried[roleKey] = new Set([itemId]);
   state.swapTried[roleKey].add(itemId);
@@ -2360,8 +2365,9 @@ function swapSingleItemInOutfit(itemId) {
   const replacement = ranked[0].cand;
   state.swapTried[roleKey].add(replacement.id);
 
+  // Replace STRICTLY the single clicked slot (never duplicate or replace multiple slots!)
   const newPieces = current.item_ids
-    .map((id) => (id === itemId ? replacement : byId.get(id)))
+    .map((id, i) => (i === targetIdx ? replacement : byId.get(id)))
     .filter(Boolean);
 
   updateCurrentOutfitPieces(newPieces, current.title);
@@ -2369,13 +2375,20 @@ function swapSingleItemInOutfit(itemId) {
 }
 
 function updateCurrentOutfitPieces(newPieces, customTitle = null) {
+  // Always deduplicate by item id so the same piece can NEVER appear twice in one outfit!
+  const seen = new Set();
+  const dedupedPieces = (newPieces || []).filter((p) => {
+    if (!p || seen.has(p.id)) return false;
+    seen.add(p.id);
+    return true;
+  });
   const current = state.outfitHistory[state.outfitIndex];
   const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
   const c = parseMoodConstraints($('mood-input')?.value || '');
   const occasion = state.occasion || 'универ';
   const effTemp = slice.effTemp ?? 20;
   const needOuter = effTemp <= 19 || slice.eveningTemp <= 17 || (slice.rainProb ?? 0) >= 45;
-  const updated = summarizeOutfit(newPieces, slice, c, occasion, needOuter);
+  const updated = summarizeOutfit(dedupedPieces, slice, c, occasion, needOuter);
   updated.title = customTitle || current?.title || 'Собранный образ';
   if (current) {
     state.outfitHistory[state.outfitIndex] = updated;
@@ -2391,10 +2404,12 @@ function removeSingleItemFromOutfit(itemId) {
   if (!current) return;
   const byId = new Map(state.items.map((i) => [i.id, i]));
   const target = byId.get(itemId);
-  if (!target) return;
+  const removeIdx = current.item_ids.indexOf(itemId);
+  if (!target || removeIdx < 0) return;
 
+  // Remove ONLY that single slot index (never wipe multiple entries!)
   const newPieces = current.item_ids
-    .filter((id) => id !== itemId)
+    .filter((_, i) => i !== removeIdx)
     .map((id) => byId.get(id))
     .filter(Boolean);
   if (newPieces.length < 1) return;
