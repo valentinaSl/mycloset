@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="./icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -433,6 +433,13 @@
           <button type="button" class="icon-mini" data-close-modal="collage-modal">✕</button>
         </div>
         <div class="collage-preview-wrap">
+          <div class="collage-caption-bar">
+            <div class="collage-caption-meta">
+              <div id="collage-palette-dots" class="collage-palette-dots" aria-label="Палитра аутфита"></div>
+              <button type="button" id="collage-reroll-caption-btn" class="btn btn-soft btn-sm collage-reroll-btn">🎲 Другая фраза</button>
+            </div>
+            <p id="collage-caption-preview" class="collage-caption-preview"></p>
+          </div>
           <img id="collage-preview-img" class="collage-preview-img" alt="Коллаж образа" />
           <p class="micro-tip" style="margin:8px 0 12px">На iPhone можно нажать «Сохранить / Поделиться» или просто зажать картинку пальцем → «Сохранить в Фото» ✨</p>
           <div class="outfit-actions">

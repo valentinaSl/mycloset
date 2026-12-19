@@ -3563,11 +3563,12 @@ function getDetailPhysicalCap(item) {
   return { maxW: 175, maxH: 175, tier: 1 };
 }
 
-function drawDetailsEditorialZone(ctx, cutouts, detailPieces, zone) {
+function drawDetailsEditorialZone(ctx, cutouts, detailPieces, zone, capScale = 1) {
   if (!detailPieces.length) return;
   // Sort largest physical items first (scarf / umbrella -> socks / perfume / glasses -> hair clips / jewelry)
+  const scaleCap = (c) => (capScale === 1 ? c : { ...c, maxW: Math.round(c.maxW * capScale), maxH: Math.round(c.maxH * capScale) });
   const enriched = detailPieces
-    .map((item) => ({ item, cap: getDetailPhysicalCap(item) }))
+    .map((item) => ({ item, cap: scaleCap(getDetailPhysicalCap(item)) }))
     .sort((a, b) => b.cap.tier - a.cap.tier || b.cap.maxH - a.cap.maxH);
 
   const n = enriched.length;
@@ -3635,11 +3636,406 @@ function drawDetailsEditorialZone(ctx, cutouts, detailPieces, zone) {
   });
 }
 
-async function generateOutfitCollageBlob(outfit) {
+let collageRenderToken = 0;
+let currentCollageState = {
+  outfit: null,
+  pieces: [],
+  cutouts: null,
+  paletteHexes: [],
+  caption: ''
+};
+
+const COLLAGE_INSPIRING_CAPTIONS = [
+  'Сегодня всё сложится так же красиво, как этот образ ✨',
+  'Маленький шаг из дома — большой шаг к хорошему дню',
+  'Сначала собираешь образ, потом собираешь комплименты',
+  'Этот день ещё не знает, как красиво ты в него зайдёшь',
+  'Всё, что нужно на сегодня: ты, стиль и пара минут на кофе ☕',
+  'Когда нравишься себе в зеркале — дела решаются вдвое легче',
+  'Спокойная уверенность выглядит именно так 🤍',
+  'Никакой спешки — просто красивый день по твоему сценарию',
+  'Пусть сегодня даже случайные мелочи будут приятными 🌸',
+  'Хороший образ не решает все задачи, но задаёт правильный тон',
+  'Напоминание: ты справляешься лучше, чем кажется',
+  'Главный аксессуар сегодня — лёгкое сердце ✨',
+  'Погода может меняться, но эстетика остаётся на месте',
+  'День создан для хороших новостей и уютных моментов',
+  'Даже самый обычный день заслуживает красивого аутфита',
+  'Ты не обязана успеть всё, достаточно быть собой и сиять 💫'
+];
+
+const COLLAGE_JOKE_CAPTIONS = [
+  'Одета так, будто у меня всё под контролем (тсс, не проверяйте)',
+  'Ушла покорять мир. Если устану — зайду за айс-латте',
+  'План на сегодня: выглядеть дорого и ничего на себя не пролить',
+  'Сначала выбираю образ, а потом думаю, куда в нём пойти',
+  'Дела горят, но аутфит собран безупречно ✨',
+  'Оценка образа: 10 из 10, желание вылезать из кровати: 2',
+  'Красивая, стильная, но в голове всё ещё «не забыть попить воды»',
+  'Собиралась как на обложку, а иду просто по делам',
+  'Срочно нужен повод, чтобы выгулять этот лук подольше',
+  'Если что — я в образе, вопросы принимаются после кофе ☕',
+  'Тот редкий случай, когда ничего не пришлось перемеривать три раза',
+  'Гардероб одобрил, зеркало одобрило, осталось прожить день',
+  'Одежда говорит «я продуктивная», глаза говорят «дайте поспать»',
+  'Собиралась пять минут, выгляжу на полтора часа стараний ✨',
+  'Надеюсь, никто не поймёт, как сильно я не хотела выходить из дома',
+  'Главное — идти уверенно, будто всё так и было задумано'
+];
+
+function normalizeHexColor(hex) {
+  if (!hex || typeof hex !== 'string') return null;
+  let clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    clean = clean.split('').map((c) => c + c).join('');
+  }
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
+  return '#' + clean.toUpperCase();
+}
+
+function hexToRgb(hex) {
+  const norm = normalizeHexColor(hex);
+  if (!norm) return null;
+  return [
+    parseInt(norm.slice(1, 3), 16),
+    parseInt(norm.slice(3, 5), 16),
+    parseInt(norm.slice(5, 7), 16)
+  ];
+}
+
+function colorDistanceRgb(hexA, hexB) {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  if (!a || !b) return 999;
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function extractCutoutAverageHex(cutout) {
+  if (!cutout || !cutout.width || !cutout.height) return null;
+  try {
+    const ctx = cutout.getContext('2d', { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, cutout.width, cutout.height).data;
+    let r = 0, g = 0, b = 0, count = 0;
+    const step = 12;
+    for (let i = 0; i < data.length; i += 4 * step) {
+      if (data[i + 3] > 200) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        count++;
+      }
+    }
+    if (!count) return null;
+    const toHex = (n) => Math.round(n / count).toString(16).padStart(2, '0').toUpperCase();
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+  } catch {
+    return null;
+  }
+}
+
+function extractOutfitPaletteHexes(pieces, cutouts, outfit) {
+  const catRank = (p) => {
+    if (p.category === 'dress') return 0;
+    if (p.category === 'outerwear') return 1;
+    if (p.category === 'top') return 2;
+    if (p.category === 'bottom') return 3;
+    if (p.category === 'shoes') return 4;
+    if (p.category === 'bag') return 5;
+    if (p.category === 'accessory' && !isOpticalGlasses(p) && !isPerfume(p)) return 6;
+    if (isPerfume(p)) return 7;
+    return 8;
+  };
+
+  const ordered = [...pieces].sort((a, b) => catRank(a) - catRank(b));
+  const candidates = [];
+  for (const p of ordered) {
+    const hex = normalizeHexColor(p.color_hex) || extractCutoutAverageHex(cutouts?.get(p.id));
+    if (hex) candidates.push(hex);
+  }
+
+  const picked = [];
+  for (const hex of candidates) {
+    const tooClose = picked.some((existing) => colorDistanceRgb(existing, hex) < 26);
+    if (!tooClose) picked.push(hex);
+    if (picked.length >= 6) break;
+  }
+
+  if (picked.length < 2 && Array.isArray(outfit?.sanzo_palette?.paletteHexes)) {
+    for (const raw of outfit.sanzo_palette.paletteHexes) {
+      const hex = normalizeHexColor(raw);
+      if (hex && !picked.some((e) => colorDistanceRgb(e, hex) < 22)) {
+        picked.push(hex);
+        if (picked.length >= 5) break;
+      }
+    }
+  }
+  if (picked.length < 2) {
+    for (const hex of candidates) {
+      if (!picked.includes(hex)) picked.push(hex);
+      if (picked.length >= 2) break;
+    }
+  }
+
+  return picked.slice(0, 6);
+}
+
+function cleanCollageItemName(name) {
+  return String(name || '')
+    .replace(/\s*#\d+/g, '')
+    .replace(/\s*\([^)]*\)/g, '')
+    .trim();
+}
+
+function lowerFirstChar(str) {
+  if (!str) return '';
+  if (/^[A-Z]/.test(str)) return str;
+  return str.charAt(0).toLowerCase() + str.slice(1);
+}
+
+function buildOutfitSpecificCaptions(pieces) {
+  const out = [];
+  const perfumes = pieces.filter(isPerfume);
+  const wearables = pieces.filter((p) => !isPerfume(p) && !isOpticalGlasses(p));
+  const heroPriority = (p) => {
+    if (p.category === 'dress') return 0;
+    if (p.category === 'outerwear') return 1;
+    if (p.category === 'top') return 2;
+    if (p.category === 'bottom') return 3;
+    if (p.category === 'bag') return 4;
+    if (p.category === 'shoes') return 5;
+    return 6;
+  };
+  const sortedWearables = [...wearables].sort((a, b) => heroPriority(a) - heroPriority(b));
+
+  for (const pf of perfumes) {
+    const pName = cleanCollageItemName(pf.name);
+    if (!pName) continue;
+    out.push(
+      `Шлейф дня: ${pName} ✨`,
+      `Сегодня настроение пахнет как ${pName} 🤍`,
+      `Секретный ингредиент образа — ${pName}`,
+      `План на день: сиять и пахнуть как ${pName}`,
+      `Аромат-талисман: ${pName} ✨`,
+      `За мной сегодня остаётся шлейф ${pName}`
+    );
+  }
+
+  if (sortedWearables.length) {
+    const pickA = sortedWearables[0];
+    const nameA = cleanCollageItemName(pickA.name);
+    if (nameA) {
+      out.push(
+        `Главный герой дня: ${lowerFirstChar(nameA)}`,
+        `Ставка сделана на: ${lowerFirstChar(nameA)} ✨`,
+        `Формула уюта: ${lowerFirstChar(nameA)} и хорошее настроение`,
+        `Когда ${lowerFirstChar(nameA)} — уже половина успеха`
+      );
+    }
+
+    if (sortedWearables.length >= 2) {
+      const pickB = sortedWearables[sortedWearables.length > 2 ? Math.min(2, sortedWearables.length - 1) : 1];
+      const nameB = cleanCollageItemName(pickB.name);
+      if (nameA && nameB && nameA !== nameB) {
+        out.push(
+          `Любимое комбо: ${lowerFirstChar(nameA)} + ${lowerFirstChar(nameB)}`,
+          `В ролях: ${lowerFirstChar(nameA)}, ${lowerFirstChar(nameB)} и ты 💫`
+        );
+      }
+    }
+
+    if (perfumes.length && nameA) {
+      const pName = cleanCollageItemName(perfumes[0].name);
+      if (pName) {
+        out.push(`В кадре: ${lowerFirstChar(nameA)} и шлейф ${pName}`);
+      }
+    }
+  }
+
+  const hay = pieces.map((p) => itemHaystack(p)).join(' ');
+  const socks = pieces.find((p) => getAccessorySubSlot(p) === 'socks');
+  if (pieces.some((p) => getAccessorySubSlot(p) === 'umbrella')) {
+    out.push('Зонтик наготове, но светимся ярче погоды ☔✨');
+  }
+  if (pieces.some((p) => p.category === 'dress')) {
+    out.push('Сегодня в главной роли — платье и лёгкость 🌸');
+  }
+  if (/ботильон|слингбэк|туфл|каблук/.test(hay)) {
+    out.push('На каблуках даже обычный день держит осанку ✨');
+  }
+  if (/кеды|кроссовк|converse|new balance|adidas/.test(hay)) {
+    out.push('Удобно, красиво и можно покорять весь день');
+  }
+  if (/пиджак/.test(hay)) {
+    out.push('Режим «собранная и неотразимая» включён');
+  }
+  if (/свитер|кардиган|зипк|шерпа|полупальт/.test(hay)) {
+    out.push('Завёрнута в уют, но по-прежнему стильно ☁️');
+  }
+  if (socks && /цыплят|цветоч|рюш|ягод|малин|розов|гольф/.test(itemHaystack(socks))) {
+    const sName = cleanCollageItemName(socks.name);
+    if (sName) out.push(`Секретная милая деталь — ${lowerFirstChar(sName)} 🧦`);
+  }
+
+  const colorWords = [];
+  for (const p of sortedWearables) {
+    for (const c of p.colors || []) {
+      const cw = String(c || '').trim().toLowerCase();
+      if (cw && !colorWords.includes(cw)) colorWords.push(cw);
+    }
+  }
+  if (colorWords.length >= 2) {
+    out.push(`Цветовая магия дня: ${colorWords[0]} и ${colorWords[1]} 🎨`);
+  }
+
+  return out;
+}
+
+function pickRandomCollageCaption(outfit, pieces, prevCaption = '') {
+  const specific = buildOutfitSpecificCaptions(pieces);
+  const combined = [...new Set([...specific, ...COLLAGE_INSPIRING_CAPTIONS, ...COLLAGE_JOKE_CAPTIONS])];
+  const filtered = prevCaption && combined.length > 1
+    ? combined.filter((line) => line !== prevCaption)
+    : combined;
+  return filtered[Math.floor(Math.random() * filtered.length)] || 'Сегодня всё сложится красиво ✨';
+}
+
+function fillRoundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function wrapCanvasLines(ctx, text, maxWidth) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let line = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${line} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      line = candidate;
+    } else {
+      lines.push(line);
+      line = words[i];
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
+function drawCollageFooter(ctx, W, H, paletteHexes, caption) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(117, 101, 93, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(320, 1146);
+  ctx.lineTo(W - 320, 1146);
+  ctx.stroke();
+  ctx.restore();
+
+  const swatches = (paletteHexes && paletteHexes.length) ? paletteHexes.slice(0, 6) : ['#F4EDE4', '#C88288', '#76947C'];
+  const dotR = 16;
+  const gap = 14;
+  const padX = 22;
+  const pillH = 50;
+  const dotsW = swatches.length * (dotR * 2) + Math.max(0, swatches.length - 1) * gap;
+  const pillW = dotsW + padX * 2;
+  const pillX = (W - pillW) / 2;
+  const pillY = 1162;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(82, 58, 46, 0.07)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  fillRoundRect(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(117, 101, 93, 0.14)';
+  ctx.lineWidth = 1.2;
+  fillRoundRect(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+  ctx.stroke();
+  ctx.restore();
+
+  const dotCy = pillY + pillH / 2;
+  swatches.forEach((hex, idx) => {
+    const cx = pillX + padX + dotR + idx * (dotR * 2 + gap);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, dotCy, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = hex;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(52, 42, 38, 0.18)';
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  const cleanCaption = String(caption || '').trim();
+  if (cleanCaption) {
+    const maxWidth = 900;
+    let fontSize = 34;
+    let lines = [];
+    for (const candidateSize of [34, 30, 27]) {
+      fontSize = candidateSize;
+      ctx.font = `italic 600 ${fontSize}px "Cormorant Garamond", Georgia, serif`;
+      lines = wrapCanvasLines(ctx, cleanCaption, maxWidth);
+      if (lines.length <= 2) break;
+    }
+    if (lines.length > 2) {
+      lines = [lines[0], lines.slice(1).join(' ')];
+    }
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#342A26';
+    const lineH = Math.round(fontSize * 1.22);
+    const blockCenterY = 1265;
+    if (lines.length === 1) {
+      ctx.fillText(lines[0], W / 2, blockCenterY);
+    } else {
+      ctx.fillText(lines[0], W / 2, blockCenterY - lineH * 0.5);
+      ctx.fillText(lines[1], W / 2, blockCenterY + lineH * 0.5);
+    }
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(117, 101, 93, 0.34)';
+  ctx.font = '600 13px Manrope, -apple-system, sans-serif';
+  ctx.fillText('A T E L I E R', W / 2, H - 14);
+  ctx.restore();
+}
+
+async function prepareOutfitCollageResources(outfit) {
   const byId = new Map(state.items.map((i) => [i.id, i]));
   const pieces = (outfit.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
   if (!pieces.length) throw new Error('В образе нет вещей');
 
+  try {
+    await Promise.race([document.fonts?.ready, new Promise((r) => setTimeout(r, 900))]);
+  } catch {}
+
+  const rawImgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
+  const cutouts = new Map();
+  pieces.forEach((p, i) => {
+    const cut = cutoutCatalogImage(rawImgs[i], p);
+    if (cut) cutouts.set(p.id, cut);
+  });
+  const paletteHexes = extractOutfitPaletteHexes(pieces, cutouts, outfit);
+  return { pieces, cutouts, paletteHexes };
+}
+
+function renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, caption) {
   const W = 1080;
   const H = 1350;
   const canvas = document.createElement('canvas');
@@ -3655,12 +4051,12 @@ async function generateOutfitCollageBlob(outfit) {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Load & seamlessly cut out every garment (passing full item metadata for white-garment protection!)
-  const rawImgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
-  const cutouts = new Map();
-  pieces.forEach((p, i) => {
-    const cut = cutoutCatalogImage(rawImgs[i], p);
-    if (cut) cutouts.set(p.id, cut);
+  // Reserve bottom editorial strip (y >= 1142) for outfit palette & cute caption
+  const layoutBox = (b) => ({
+    x: Math.round(22 + b.x * 0.96),
+    y: Math.round(16 + b.y * 0.852),
+    w: Math.round(b.w * 0.96),
+    h: Math.round(b.h * 0.852)
   });
 
   const dress = pieces.find((p) => p.category === 'dress');
@@ -3690,66 +4086,66 @@ async function generateOutfitCollageBlob(outfit) {
 
   // Organic Polyvore / Pinterest composition with balanced realistic proportions!
   if (dress) {
-    drawCutoutFitted(ctx, cutouts.get(dress.id), { x: 40, y: 70, w: 470, h: 1130 }, 0);
+    drawCutoutFitted(ctx, cutouts.get(dress.id), layoutBox({ x: 40, y: 70, w: 470, h: 1130 }), 0);
     if (midOuter && coatOuter) {
-      drawCutoutFitted(ctx, cutouts.get(midOuter.id), { x: 495, y: 70, w: 360, h: 390 }, -1.5);
-      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), { x: 650, y: 155, w: 385, h: 430 }, 1.2);
+      drawCutoutFitted(ctx, cutouts.get(midOuter.id), layoutBox({ x: 495, y: 70, w: 360, h: 390 }), -1.5);
+      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), layoutBox({ x: 650, y: 155, w: 385, h: 430 }), 1.2);
     } else if (outer) {
-      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 505, y: 75, w: 515, h: 490 }, 1.2);
+      drawCutoutFitted(ctx, cutouts.get(outer.id), layoutBox({ x: 505, y: 75, w: 515, h: 490 }), 1.2);
     }
     if (bag) {
       const bagBox = outer
         ? { x: 745, y: 585, w: 300, h: 380 }
         : { x: 640, y: 405, w: 385, h: 460 };
-      drawCutoutFitted(ctx, cutouts.get(bag.id), bagBox, 0);
+      drawCutoutFitted(ctx, cutouts.get(bag.id), layoutBox(bagBox), 0);
     }
     if (shoes) {
-      drawCutoutFitted(ctx, cutouts.get(shoes.id), { x: 510, y: 995, w: 330, h: 275 }, -1);
+      drawCutoutFitted(ctx, cutouts.get(shoes.id), layoutBox({ x: 510, y: 995, w: 330, h: 275 }), -1);
     }
     if (detailPieces.length) {
       const zone = outer
         ? { x: 485, y: 580, w: 265, h: 400 }
         : { x: 515, y: 75, w: 515, h: 325 };
-      drawDetailsEditorialZone(ctx, cutouts, detailPieces, zone);
+      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(zone), 0.87);
     }
   } else {
     // Classic Pinterest lookbook layout (supports 2-top layering + 3-layer outerwear cascade!)
     if (top && top2 && outer) {
-      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 35, y: 30, w: 375, h: 445 }, -2.2);
-      drawCutoutFitted(ctx, cutouts.get(top2.id), { x: 290, y: 65, w: 400, h: 465 }, -0.4);
-      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 595, y: 95, w: 445, h: 495 }, 1.4);
+      drawCutoutFitted(ctx, cutouts.get(top.id), layoutBox({ x: 35, y: 30, w: 375, h: 445 }), -2.2);
+      drawCutoutFitted(ctx, cutouts.get(top2.id), layoutBox({ x: 290, y: 65, w: 400, h: 465 }), -0.4);
+      drawCutoutFitted(ctx, cutouts.get(outer.id), layoutBox({ x: 595, y: 95, w: 445, h: 495 }), 1.4);
     } else if (top && top2) {
-      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 65, y: 35, w: 475, h: 495 }, -2);
-      drawCutoutFitted(ctx, cutouts.get(top2.id), { x: 385, y: 85, w: 560, h: 510 }, 0.8);
+      drawCutoutFitted(ctx, cutouts.get(top.id), layoutBox({ x: 65, y: 35, w: 475, h: 495 }), -2);
+      drawCutoutFitted(ctx, cutouts.get(top2.id), layoutBox({ x: 385, y: 85, w: 560, h: 510 }), 0.8);
     } else if (top && midOuter && coatOuter) {
-      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 35, y: 35, w: 375, h: 445 }, -2);
-      drawCutoutFitted(ctx, cutouts.get(midOuter.id), { x: 310, y: 65, w: 405, h: 465 }, 0);
-      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), { x: 600, y: 95, w: 440, h: 495 }, 1.5);
+      drawCutoutFitted(ctx, cutouts.get(top.id), layoutBox({ x: 35, y: 35, w: 375, h: 445 }), -2);
+      drawCutoutFitted(ctx, cutouts.get(midOuter.id), layoutBox({ x: 310, y: 65, w: 405, h: 465 }), 0);
+      drawCutoutFitted(ctx, cutouts.get(coatOuter.id), layoutBox({ x: 600, y: 95, w: 440, h: 495 }), 1.5);
     } else if (top && outer) {
-      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 50, y: 35, w: 485, h: 495 }, -1.5);
-      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 405, y: 90, w: 605, h: 515 }, 0.8);
+      drawCutoutFitted(ctx, cutouts.get(top.id), layoutBox({ x: 50, y: 35, w: 485, h: 495 }), -1.5);
+      drawCutoutFitted(ctx, cutouts.get(outer.id), layoutBox({ x: 405, y: 90, w: 605, h: 515 }), 0.8);
     } else if (top) {
-      drawCutoutFitted(ctx, cutouts.get(top.id), { x: 230, y: 40, w: 620, h: 505 }, 0);
+      drawCutoutFitted(ctx, cutouts.get(top.id), layoutBox({ x: 230, y: 40, w: 620, h: 505 }), 0);
     } else if (outer) {
-      drawCutoutFitted(ctx, cutouts.get(outer.id), { x: 230, y: 40, w: 620, h: 525 }, 0);
+      drawCutoutFitted(ctx, cutouts.get(outer.id), layoutBox({ x: 230, y: 40, w: 620, h: 525 }), 0);
     }
 
     if (bottom) {
       const bBox = isShorts(bottom)
         ? { x: 55, y: 585, w: 390, h: 430 }
         : { x: 35, y: 540, w: 410, h: 745 };
-      drawCutoutFitted(ctx, cutouts.get(bottom.id), bBox, 0);
+      drawCutoutFitted(ctx, cutouts.get(bottom.id), layoutBox(bBox), 0);
     }
 
     if (bag) {
-      drawCutoutFitted(ctx, cutouts.get(bag.id), { x: 740, y: 855, w: 305, h: 430 }, 0);
+      drawCutoutFitted(ctx, cutouts.get(bag.id), layoutBox({ x: 740, y: 855, w: 305, h: 430 }), 0);
     }
 
     if (shoes) {
       const shBox = bag
         ? { x: 440, y: 1010, w: 300, h: 270 }
         : { x: 520, y: 985, w: 390, h: 290 };
-      drawCutoutFitted(ctx, cutouts.get(shoes.id), shBox, -1);
+      drawCutoutFitted(ctx, cutouts.get(shoes.id), layoutBox(shBox), -1);
     }
 
     if (detailPieces.length) {
@@ -3757,15 +4153,11 @@ async function generateOutfitCollageBlob(outfit) {
       const detZone = bag
         ? { x: 455, y: 530, w: 585, h: 465 }
         : { x: 455, y: 530, w: 585, h: 455 };
-      drawDetailsEditorialZone(ctx, cutouts, detailPieces, detZone);
+      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(detZone), 0.87);
     }
   }
 
-  // Ultra-subtle signature watermark at bottom edge (barely visible, zero clutter)
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(117, 101, 93, 0.34)';
-  ctx.font = '600 16px Manrope, -apple-system, sans-serif';
-  ctx.fillText('ATELIER', W / 2, H - 22);
+  drawCollageFooter(ctx, W, H, paletteHexes, caption);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -3779,30 +4171,76 @@ async function generateOutfitCollageBlob(outfit) {
   });
 }
 
+async function generateOutfitCollageBlob(outfit, options = {}) {
+  const { pieces, cutouts, paletteHexes } = await prepareOutfitCollageResources(outfit);
+  const caption = options.caption || pickRandomCollageCaption(outfit, pieces, '');
+  return renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, caption);
+}
+
+function updateCollageCaptionBarUI(paletteHexes, caption) {
+  const dotsEl = $('collage-palette-dots');
+  if (dotsEl) {
+    dotsEl.innerHTML = (paletteHexes || [])
+      .map((hex) => `<i style="background:${esc(hex)}" title="${esc(hex)}"></i>`)
+      .join('');
+  }
+  const capEl = $('collage-caption-preview');
+  if (capEl) capEl.textContent = caption || '';
+}
+
+async function renderCollageFromState() {
+  const { outfit, pieces, cutouts, paletteHexes, caption } = currentCollageState;
+  if (!outfit || !cutouts) return;
+  const token = ++collageRenderToken;
+  updateCollageCaptionBarUI(paletteHexes, caption);
+  const blob = await renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, caption);
+  if (token !== collageRenderToken) return;
+  currentCollageBlob = blob;
+
+  const imgEl = $('collage-preview-img');
+  if (imgEl) {
+    if (imgEl.dataset.objUrl) URL.revokeObjectURL(imgEl.dataset.objUrl);
+    const url = URL.createObjectURL(blob);
+    imgEl.dataset.objUrl = url;
+    imgEl.src = url;
+  }
+}
+
 async function openCollageModal(outfit) {
   showToast('Собираю коллаж... 🖼️', 1500);
   try {
-    const blob = await generateOutfitCollageBlob(outfit);
-    currentCollageBlob = blob;
+    const { pieces, cutouts, paletteHexes } = await prepareOutfitCollageResources(outfit);
+    const caption = pickRandomCollageCaption(outfit, pieces, '');
     const slug = (outfit.title || 'outfit')
       .toLowerCase()
       .replace(/[^a-zа-я0-9]+/gi, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 32) || 'outfit';
     currentCollageFilename = `atelier-${slug}.png`;
+    currentCollageState = { outfit, pieces, cutouts, paletteHexes, caption };
 
-    const imgEl = $('collage-preview-img');
-    if (imgEl.dataset.objUrl) URL.revokeObjectURL(imgEl.dataset.objUrl);
-    const url = URL.createObjectURL(blob);
-    imgEl.dataset.objUrl = url;
-    imgEl.src = url;
-
+    await renderCollageFromState();
     openModal('collage-modal');
   } catch (err) {
     console.error(err);
     showToast('Не удалось сделать коллаж: ' + (err.message || 'ошибка'), 3200);
   }
 }
+
+$('collage-reroll-caption-btn')?.addEventListener('click', async () => {
+  if (!currentCollageState.outfit) return;
+  currentCollageState.caption = pickRandomCollageCaption(
+    currentCollageState.outfit,
+    currentCollageState.pieces,
+    currentCollageState.caption
+  );
+  try {
+    await renderCollageFromState();
+  } catch (err) {
+    console.error(err);
+    showToast('Не удалось обновить фразу', 2200);
+  }
+});
 
 $('collage-share-btn')?.addEventListener('click', async () => {
   if (!currentCollageBlob) return;

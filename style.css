@@ -1432,9 +1432,58 @@ html, body {
   flex-direction: column;
   align-items: center;
 }
+.collage-caption-bar {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  box-shadow: var(--shadow-card);
+}
+.collage-caption-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.collage-palette-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  min-height: 24px;
+}
+.collage-palette-dots i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(45, 34, 29, 0.22);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.collage-reroll-btn {
+  padding: 6px 11px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.collage-caption-preview {
+  margin: 0;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-style: italic;
+  font-weight: 600;
+  font-size: 17px;
+  line-height: 1.28;
+  color: var(--ink);
+  text-align: center;
+}
 .collage-preview-img {
   width: 100%;
-  max-height: 62dvh;
+  max-height: 54dvh;
   object-fit: contain;
   border-radius: 16px;
   border: 1px solid var(--border);
