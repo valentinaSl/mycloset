@@ -2462,6 +2462,10 @@ function updateCurrentOutfitPieces(newPieces, customTitle = null) {
   const needOuter = effTemp <= 19 || slice.eveningTemp <= 17 || (slice.rainProb ?? 0) >= 45;
   const updated = summarizeOutfit(dedupedPieces, slice, c, occasion, needOuter);
   updated.title = customTitle || current?.title || 'Собранный образ';
+  if (current?.from_saved) {
+    updated.from_saved = true;
+    updated.saved_outfit_id = current.saved_outfit_id || null;
+  }
   if (current) {
     state.outfitHistory[state.outfitIndex] = updated;
   } else {
@@ -2698,7 +2702,7 @@ function renderOutfits() {
             ${(current.vibe_tags || []).map((t) => `<span class="soft-tag rose">${esc(t)}</span>`).join('')}
           </div>
         </div>
-        <span class="micro-badge">Вариант ${state.outfitIndex + 1}</span>
+        <span class="micro-badge">${current.from_saved ? '💖 Из сохранённых' : `Вариант ${state.outfitIndex + 1}`}</span>
       </div>
 
       ${
@@ -2714,9 +2718,10 @@ function renderOutfits() {
           .map((p) => {
             const removable = pieces.length > 1;
             return `
-              <div class="collage-item" data-open-item="${esc(p.id)}">
+              <div class="collage-item ${p.in_laundry ? 'in-laundry-tile' : ''}" data-open-item="${esc(p.id)}">
                 <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" loading="lazy" />
                 <span class="collage-role-pill">${esc(getDisplayCategoryLabel(p))}</span>
+                ${p.in_laundry ? `<span class="collage-laundry-tag">🧺 в стирке</span>` : ''}
                 <div class="collage-item-actions">
                   <button type="button" class="collage-mini-btn swap" data-swap-item="${esc(p.id)}" title="Поменять только эту вещь">↻</button>
                   ${removable ? `<button type="button" class="collage-mini-btn remove" data-remove-item="${esc(p.id)}" title="Убрать из образа">✕</button>` : ''}
@@ -2761,6 +2766,7 @@ function renderOutfits() {
         <button type="button" class="btn btn-primary btn-sm flex-1" data-wear-outfit="current">✓ ${isTomorrow ? 'Отметить надетым' : 'Надела сегодня'}</button>
       </div>
     </article>`;
+  updateSavedCardsActiveState();
 }
 
 $('outfits-container').addEventListener('click', async (e) => {
@@ -2829,7 +2835,7 @@ $('outfits-container').addEventListener('click', async (e) => {
     saveBtn.disabled = true;
     try {
       const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
-      const saved = await saveOutfit({
+      const payload = {
         user_id: state.user.id,
         title: o.title,
         occasion: state.occasion,
@@ -2837,7 +2843,10 @@ $('outfits-container').addEventListener('click', async (e) => {
         reason: o.why_it_works || '',
         weather_summary: slice.shortText || '',
         favorite: true
-      });
+      };
+      const saved = state.isDemo
+        ? { ...payload, id: 'demo-outfit-' + Date.now(), created_at: new Date().toISOString() }
+        : await saveOutfit(payload);
       state.outfits.unshift(saved);
       renderSavedOutfits();
       showToast(state.selectedDay === 'tomorrow' ? 'Образ на завтра сохранён 💖' : 'Образ сохранён в любимые 💖');
@@ -2899,6 +2908,143 @@ $('outfits-container').addEventListener('click', async (e) => {
   }
 });
 
+const cutoutCanvasCache = new Map();
+const savedCollageThumbCache = new Map();
+let savedCollageRenderEpoch = 0;
+
+function getImgSrcKey(src) {
+  if (!src || typeof src !== 'string') return '';
+  if (src.length <= 96) return src;
+  return `${src.length}:${src.slice(0, 48)}:${src.slice(-24)}`;
+}
+
+function getSavedOutfitThumbKey(outfit, pieces) {
+  const sig = pieces.map((p) => `${p.id}:${getImgSrcKey(getItemImg(p))}`).join('|');
+  return `${outfit.id}::${sig}`;
+}
+
+function updateSavedCardsActiveState() {
+  const activeSavedId = state.outfitHistory[state.outfitIndex]?.saved_outfit_id || null;
+  document.querySelectorAll('#saved-outfits-list .saved-outfit-card').forEach((card) => {
+    card.classList.toggle('is-active', Boolean(activeSavedId && card.dataset.openSavedOutfit === activeSavedId));
+  });
+}
+
+function loadSavedOutfitIntoEditor(outfitId) {
+  const o = state.outfits.find((x) => x.id === outfitId);
+  if (!o) return;
+  const byId = new Map(state.items.map((i) => [i.id, i]));
+  const pieces = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
+  if (!pieces.length) {
+    showToast('Вещи из этого образа были удалены из шкафа');
+    return;
+  }
+  const cleanPieces = pieces.filter((p) => !p.in_laundry);
+  const current = state.outfitHistory[state.outfitIndex];
+  const sameAlreadyOpen =
+    current?.saved_outfit_id === o.id &&
+    Array.isArray(current.item_ids) &&
+    current.item_ids.length === pieces.length &&
+    current.item_ids.every((id, idx) => id === pieces[idx].id);
+
+  if (!sameAlreadyOpen) {
+    const loaded = {
+      title: o.title || 'Сохранённый образ',
+      item_ids: pieces.map((p) => p.id),
+      vibe_tags: [o.occasion || 'любимый', 'из сохранённых'].filter(Boolean),
+      constraint_badges: [],
+      weather_fit: o.weather_summary || '',
+      why_it_works: o.reason || '',
+      styling_tip:
+        cleanPieces.length < pieces.length
+          ? 'Часть вещей сейчас в стирке — нажми ↻ на нужной вещи, чтобы заменить только её.'
+          : 'Нажми ↻ на любой вещи, чтобы заменить её, ✕ — убрать или ＋ — добавить доп. вещь.',
+      from_saved: true,
+      saved_outfit_id: o.id
+    };
+    state.swapTried = {};
+    state.outfitHistory.push(loaded);
+    state.outfitIndex = state.outfitHistory.length - 1;
+    renderOutfits();
+  }
+
+  updateSavedCardsActiveState();
+  const targetBox = $('outfits-container');
+  if (targetBox) {
+    targetBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  showToast(
+    cleanPieces.length < pieces.length
+      ? 'Открыла образ сверху — вещи в стирке можно заменить кнопкой ↻'
+      : 'Открыла образ сверху — можно менять любые вещи ✨'
+  );
+}
+
+async function renderSavedOutfitThumbDataUrl(outfit, pieces) {
+  const thumbKey = getSavedOutfitThumbKey(outfit, pieces);
+  const cached = savedCollageThumbCache.get(thumbKey);
+  if (cached) return cached;
+
+  const cutouts = await buildCutoutsForPieces(pieces, 300);
+  const W = 480;
+  const H = 600;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  drawOutfitFlatLayComposition(ctx, W, H, pieces, cutouts, { reserveFooter: false });
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  if (savedCollageThumbCache.size > 60) {
+    const oldestKey = savedCollageThumbCache.keys().next().value;
+    if (oldestKey) savedCollageThumbCache.delete(oldestKey);
+  }
+  savedCollageThumbCache.set(thumbKey, dataUrl);
+  return dataUrl;
+}
+
+function hydrateSavedOutfitCollages(entries, epoch) {
+  const pending = entries.filter((entry) => entry.pieces.length > 0 && !entry.cachedUrl);
+  if (!pending.length) return;
+
+  let cursor = 0;
+  const workers = Math.min(2, pending.length);
+
+  const runNext = async () => {
+    while (cursor < pending.length) {
+      if (epoch !== savedCollageRenderEpoch) return;
+      const entry = pending[cursor++];
+      await new Promise((r) => requestAnimationFrame(r));
+      if (epoch !== savedCollageRenderEpoch) return;
+      try {
+        const dataUrl = await renderSavedOutfitThumbDataUrl(entry.outfit, entry.pieces);
+        if (epoch !== savedCollageRenderEpoch) return;
+        const listEl = $('saved-outfits-list');
+        const card = listEl
+          ? Array.from(listEl.querySelectorAll('[data-open-saved-outfit]')).find(
+              (el) => el.dataset.openSavedOutfit === entry.outfit.id
+            )
+          : null;
+        if (!card) continue;
+        const stage = card.querySelector('.saved-collage-stage');
+        const img = card.querySelector('.saved-collage-img');
+        if (img) {
+          img.src = dataUrl;
+          img.classList.add('is-ready');
+        }
+        stage?.classList.remove('is-loading');
+      } catch (err) {
+        console.warn('Saved collage preview error:', err);
+      }
+    }
+  };
+
+  for (let i = 0; i < workers; i++) {
+    runNext();
+  }
+}
+
 function renderSavedOutfits() {
   const favs = state.outfits.filter((o) => o.favorite);
   const sec = $('saved-outfits-section');
@@ -2910,26 +3056,44 @@ function renderSavedOutfits() {
   sec.classList.remove('hidden');
   $('saved-outfits-count').textContent = String(favs.length);
   const byId = new Map(state.items.map((i) => [i.id, i]));
+  const activeSavedId = state.outfitHistory[state.outfitIndex]?.saved_outfit_id || null;
+  const epoch = ++savedCollageRenderEpoch;
 
-  list.innerHTML = favs
-    .slice(0, 20)
-    .map((o) => {
-      const pieces = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
+  const entries = favs.slice(0, 40).map((o) => {
+    const pieces = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
+    const thumbKey = pieces.length ? getSavedOutfitThumbKey(o, pieces) : '';
+    const cachedUrl = thumbKey ? savedCollageThumbCache.get(thumbKey) || '' : '';
+    return { outfit: o, pieces, cachedUrl };
+  });
+
+  list.innerHTML = entries
+    .map(({ outfit: o, pieces, cachedUrl }) => {
       const hasLaundry = pieces.some((p) => p.in_laundry);
+      const isActive = Boolean(activeSavedId && activeSavedId === o.id);
+      const subParts = [o.occasion || 'образ'];
+      if (o.weather_summary) subParts.push(o.weather_summary);
+      else subParts.push(hasLaundry ? '🧺 в стирке' : '✨ всё чистое');
+
       return `
-        <div class="saved-outfit-row" data-open-saved-outfit="${esc(o.id)}">
-          <div class="saved-thumbs">
-            ${pieces.slice(0, 4).map((p) => `<img src="${esc(getItemImg(p))}" alt="" loading="lazy" />`).join('')}
+        <article class="saved-outfit-card ${isActive ? 'is-active' : ''}" data-open-saved-outfit="${esc(o.id)}">
+          <div class="saved-collage-stage ${pieces.length && !cachedUrl ? 'is-loading' : ''}">
+            ${
+              pieces.length
+                ? `<img class="saved-collage-img ${cachedUrl ? 'is-ready' : ''}" ${cachedUrl ? `src="${esc(cachedUrl)}"` : ''} alt="${esc(o.title || 'Сохранённый образ')}" />`
+                : `<div class="saved-collage-empty">Вещи удалены из шкафа</div>`
+            }
+            ${hasLaundry ? `<span class="saved-card-badge laundry">🧺 стирка</span>` : ''}
+            <button type="button" class="saved-card-del" data-del-outfit="${esc(o.id)}" title="Удалить из любимых" aria-label="Удалить из любимых">✕</button>
           </div>
-          <div class="saved-info">
-            <strong>${esc(o.title)}</strong>
-            <span>${esc(o.occasion || 'образ')}${o.weather_summary ? ` · ${esc(o.weather_summary)}` : ''}${hasLaundry ? ' · 🧺 часть в стирке' : ' · ✨ всё чистое'}</span>
+          <div class="saved-card-meta">
+            <strong class="saved-card-title">${esc(o.title || 'Сохранённый образ')}</strong>
+            <span class="saved-card-sub">${esc(subParts.join(' · '))}</span>
           </div>
-          <span class="saved-outfit-chevron">›</span>
-          <button type="button" class="icon-mini" data-del-outfit="${esc(o.id)}" title="Удалить">✕</button>
-        </div>`;
+        </article>`;
     })
     .join('');
+
+  hydrateSavedOutfitCollages(entries, epoch);
 }
 
 $('saved-outfits-list').addEventListener('click', async (e) => {
@@ -2938,7 +3102,7 @@ $('saved-outfits-list').addEventListener('click', async (e) => {
     e.stopPropagation();
     const id = del.dataset.delOutfit;
     try {
-      await deleteOutfit(id);
+      if (!state.isDemo) await deleteOutfit(id);
       state.outfits = state.outfits.filter((o) => o.id !== id);
       renderSavedOutfits();
       showToast('Убрала из любимых');
@@ -2947,9 +3111,9 @@ $('saved-outfits-list').addEventListener('click', async (e) => {
     }
     return;
   }
-  const row = e.target.closest('[data-open-saved-outfit]');
-  if (row) {
-    openSavedOutfitModal(row.dataset.openSavedOutfit);
+  const card = e.target.closest('[data-open-saved-outfit]');
+  if (card) {
+    loadSavedOutfitIntoEditor(card.dataset.openSavedOutfit);
   }
 });
 
@@ -3290,7 +3454,7 @@ function isVeryLightHex(hex) {
 
 // Adaptive 4-corner bilinear flood-fill cutout with warm-cream vs cool-white chroma guard:
 // Removes 100% of warm studio cream & soft floor shadow while keeping white shoes/socks/shirts 100% solid!
-function cutoutCatalogImage(img, itemOrCat) {
+function cutoutCatalogImage(img, itemOrCat, maxDim = 560) {
   if (!img || !img.width || !img.height) return null;
   const item = typeof itemOrCat === 'object' && itemOrCat ? itemOrCat : { category: itemOrCat || '' };
   const category = item.category || '';
@@ -3299,7 +3463,6 @@ function cutoutCatalogImage(img, itemOrCat) {
     /бел|молоч|слонов|айвори|жемчуг|серебр/.test(hay) ||
     isVeryLightHex(item.color_hex);
 
-  const maxDim = 560;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
@@ -4016,6 +4179,37 @@ function drawCollageFooter(ctx, W, H, paletteHexes, caption) {
   ctx.restore();
 }
 
+async function buildCutoutsForPieces(pieces, maxDim = 560) {
+  const cutouts = new Map();
+  const missing = [];
+  pieces.forEach((p) => {
+    const src = getItemImg(p);
+    const cacheKey = `${p.id}|${getImgSrcKey(src)}|${maxDim}`;
+    const hit = cutoutCanvasCache.get(cacheKey);
+    if (hit) {
+      cutouts.set(p.id, hit);
+    } else {
+      missing.push({ piece: p, src, cacheKey });
+    }
+  });
+
+  if (missing.length) {
+    const rawImgs = await Promise.all(missing.map((m) => loadCanvasImage(m.src)));
+    missing.forEach((m, i) => {
+      const cut = cutoutCatalogImage(rawImgs[i], m.piece, maxDim);
+      if (cut) {
+        if (cutoutCanvasCache.size > 260) {
+          const oldestKey = cutoutCanvasCache.keys().next().value;
+          if (oldestKey) cutoutCanvasCache.delete(oldestKey);
+        }
+        cutoutCanvasCache.set(m.cacheKey, cut);
+        cutouts.set(m.piece.id, cut);
+      }
+    });
+  }
+  return cutouts;
+}
+
 async function prepareOutfitCollageResources(outfit) {
   const byId = new Map(state.items.map((i) => [i.id, i]));
   const pieces = (outfit.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
@@ -4025,39 +4219,42 @@ async function prepareOutfitCollageResources(outfit) {
     await Promise.race([document.fonts?.ready, new Promise((r) => setTimeout(r, 900))]);
   } catch {}
 
-  const rawImgs = await Promise.all(pieces.map((p) => loadCanvasImage(getItemImg(p))));
-  const cutouts = new Map();
-  pieces.forEach((p, i) => {
-    const cut = cutoutCatalogImage(rawImgs[i], p);
-    if (cut) cutouts.set(p.id, cut);
-  });
+  const cutouts = await buildCutoutsForPieces(pieces, 560);
   const paletteHexes = extractOutfitPaletteHexes(pieces, cutouts, outfit);
   return { pieces, cutouts, paletteHexes };
 }
 
-function renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, caption) {
-  const W = 1080;
-  const H = 1350;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
+function drawOutfitFlatLayComposition(ctx, W, H, pieces, cutouts, { reserveFooter = true } = {}) {
+  const BASE_W = 1080;
+  const BASE_H = 1350;
+
+  ctx.save();
+  ctx.scale(W / BASE_W, H / BASE_H);
 
   // Pure clean Pinterest flat-lay canvas (soft luminous white, zero cards/borders!)
-  const bg = ctx.createLinearGradient(0, 0, W, H);
+  const bg = ctx.createLinearGradient(0, 0, BASE_W, BASE_H);
   bg.addColorStop(0, '#FFFFFF');
   bg.addColorStop(0.7, '#FDFBF8');
   bg.addColorStop(1, '#FAF5EE');
   ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
 
-  // Reserve bottom editorial strip (y >= 1142) for outfit palette & cute caption
-  const layoutBox = (b) => ({
-    x: Math.round(22 + b.x * 0.96),
-    y: Math.round(16 + b.y * 0.852),
-    w: Math.round(b.w * 0.96),
-    h: Math.round(b.h * 0.852)
-  });
+  // Reserve bottom editorial strip (y >= 1142) for full collage export; use full frame for gallery card previews!
+  const layoutBox = reserveFooter
+    ? (b) => ({
+        x: Math.round(22 + b.x * 0.96),
+        y: Math.round(16 + b.y * 0.852),
+        w: Math.round(b.w * 0.96),
+        h: Math.round(b.h * 0.852)
+      })
+    : (b) => ({
+        x: Math.round(20 + b.x * 0.963),
+        y: Math.round(22 + b.y * 0.985),
+        w: Math.round(b.w * 0.963),
+        h: Math.round(b.h * 0.985)
+      });
+
+  const detailCapScale = reserveFooter ? 0.87 : 0.98;
 
   const dress = pieces.find((p) => p.category === 'dress');
   const tops = pieces.filter((p) => p.category === 'top');
@@ -4106,7 +4303,7 @@ function renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, c
       const zone = outer
         ? { x: 485, y: 580, w: 265, h: 400 }
         : { x: 515, y: 75, w: 515, h: 325 };
-      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(zone), 0.87);
+      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(zone), detailCapScale);
     }
   } else {
     // Classic Pinterest lookbook layout (supports 2-top layering + 3-layer outerwear cascade!)
@@ -4153,10 +4350,22 @@ function renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, c
       const detZone = bag
         ? { x: 455, y: 530, w: 585, h: 465 }
         : { x: 455, y: 530, w: 585, h: 455 };
-      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(detZone), 0.87);
+      drawDetailsEditorialZone(ctx, cutouts, detailPieces, layoutBox(detZone), detailCapScale);
     }
   }
 
+  ctx.restore();
+}
+
+function renderOutfitCollageFromCutouts(outfit, pieces, cutouts, paletteHexes, caption) {
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  drawOutfitFlatLayComposition(ctx, W, H, pieces, cutouts, { reserveFooter: true });
   drawCollageFooter(ctx, W, H, paletteHexes, caption);
 
   return new Promise((resolve, reject) => {
