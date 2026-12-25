@@ -201,7 +201,100 @@
           </div>
         </section>
 
-        <!-- TAB 2: CLOSET -->
+        <!-- TAB 2: MANUAL OUTFIT BUILDER -->
+        <section id="tab-builder" class="tab-panel">
+          <div class="builder-stage-card">
+            <div class="builder-head-row">
+              <div>
+                <h2 class="section-title">Свой образ</h2>
+                <p class="section-caption">Выбирай любые вещи сама — коллаж собирается на лету</p>
+              </div>
+              <div class="builder-head-right">
+                <span id="builder-count-badge" class="micro-badge">0 вещей</span>
+                <button type="button" id="builder-clear-btn" class="builder-clear-btn hidden" title="Очистить образ">Очистить</button>
+              </div>
+            </div>
+
+            <div class="builder-view-bar">
+              <div class="seg-tabs builder-seg-tabs" id="builder-view-switch">
+                <button type="button" class="seg-btn active" data-builder-view="collage">🖼️ Коллаж</button>
+                <button type="button" class="seg-btn" data-builder-view="grid">⊞ Плитки</button>
+              </div>
+            </div>
+
+            <div id="builder-preview-stage" class="builder-preview-stage">
+              <div id="builder-empty-stage" class="builder-empty-stage">
+                <div class="builder-empty-ic">🧩</div>
+                <strong>Собери свой лук с нуля</strong>
+                <span>Тапай на вещи ниже — они сразу появятся на холсте. Можно наслаивать кофты, добавлять очки, украшения и духи.</span>
+              </div>
+              <div id="builder-collage-box" class="builder-collage-box hidden">
+                <img id="builder-collage-img" class="builder-collage-img" alt="Предпросмотр образа" />
+              </div>
+              <div id="builder-grid-box" class="collage-grid builder-grid-box hidden"></div>
+            </div>
+
+            <div id="builder-selected-strip" class="builder-selected-strip hidden"></div>
+
+            <div id="builder-meta-box" class="builder-meta-box hidden">
+              <div id="builder-sanzo-box"></div>
+              <div id="builder-weather-line" class="outfit-weather-line hidden"></div>
+              <div id="builder-warn-line" class="builder-warn-line hidden"></div>
+            </div>
+
+            <div id="builder-actions-box" class="builder-actions-box hidden">
+              <input type="text" id="builder-title-input" class="soft-input" placeholder="Название образа (необязательно)" maxlength="60" />
+              <div class="chip-scroll builder-occasion-chips" id="builder-occasion-chips">
+                <button type="button" class="mini-chip active" data-builder-occ="универ">🎓 Универ</button>
+                <button type="button" class="mini-chip" data-builder-occ="прогулка">🌿 Прогулка</button>
+                <button type="button" class="mini-chip" data-builder-occ="кафе">☕ Кафе</button>
+                <button type="button" class="mini-chip" data-builder-occ="свидание">🕯️ Свидание</button>
+                <button type="button" class="mini-chip" data-builder-occ="выход">✨ Выход</button>
+                <button type="button" class="mini-chip" data-builder-occ="деловая">💼 Деловая</button>
+                <button type="button" class="mini-chip" data-builder-occ="дела">⚡ По делам</button>
+                <button type="button" class="mini-chip" data-builder-occ="магазин">🛒 Магазин</button>
+                <button type="button" class="mini-chip" data-builder-occ="спорт">🏃 Спорт</button>
+              </div>
+              <div class="outfit-nav-bar">
+                <button type="button" id="builder-autofill-btn" class="btn btn-soft btn-sm flex-1" title="Подобрать недостающие вещи к уже выбранным">✨ Дополнить недостающее</button>
+                <button type="button" id="builder-collage-btn" class="btn btn-outline btn-sm" title="Сделать картинку-коллаж">🖼️ Коллаж</button>
+              </div>
+              <div class="outfit-actions">
+                <button type="button" id="builder-save-btn" class="btn btn-soft btn-sm flex-1">💖 В любимые</button>
+                <button type="button" id="builder-wear-btn" class="btn btn-primary btn-sm flex-1">✓ Надела сегодня</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="builder-picker-section">
+            <div class="section-row" style="margin-bottom:8px">
+              <h3 class="section-subtitle">Выбери вещи из шкафа</h3>
+              <button type="button" id="builder-clean-toggle" class="mini-chip active" title="Показывать только чистые вещи или весь шкаф">✨ Только чистые</button>
+            </div>
+            <div class="search-wrap">
+              <span class="search-ic">🔍</span>
+              <input type="search" id="builder-search" class="search-input" placeholder="Найти: джинсы, кардиган, очки, кеды..." />
+            </div>
+            <div class="chip-scroll" id="builder-cat-chips">
+              <button type="button" class="pill-chip active" data-builder-cat="all">Все</button>
+              <button type="button" class="pill-chip" data-builder-cat="top">👕 Верх</button>
+              <button type="button" class="pill-chip" data-builder-cat="bottom">👖 Низ</button>
+              <button type="button" class="pill-chip" data-builder-cat="dress">👗 Платья</button>
+              <button type="button" class="pill-chip" data-builder-cat="outerwear">🧥 Верхняя</button>
+              <button type="button" class="pill-chip" data-builder-cat="shoes">👟 Обувь</button>
+              <button type="button" class="pill-chip" data-builder-cat="bag">👜 Сумки</button>
+              <button type="button" class="pill-chip" data-builder-cat="glasses">👓 Очки</button>
+              <button type="button" class="pill-chip" data-builder-cat="hair">🎀 Волосы</button>
+              <button type="button" class="pill-chip" data-builder-cat="jewelry">💎 Укр.</button>
+              <button type="button" class="pill-chip" data-builder-cat="perfume">🌸 Духи</button>
+              <button type="button" class="pill-chip" data-builder-cat="socks">🧦 Носки</button>
+              <button type="button" class="pill-chip" data-builder-cat="accessory">🧣 Прочее</button>
+            </div>
+            <div id="builder-picker-grid" class="builder-picker-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: CLOSET -->
         <section id="tab-closet" class="tab-panel">
           <div class="closet-header">
             <div class="section-row">
@@ -309,11 +402,16 @@
         <span class="fab-plus">＋</span>
       </button>
 
-      <!-- Bottom Navigation Bar (4 clean tabs) -->
+      <!-- Bottom Navigation Bar (5 clean tabs) -->
       <nav class="bottom-nav" aria-label="Навигация">
         <button type="button" class="nav-item active" data-tab="today">
           <span class="nav-ic">✨</span>
           <span class="nav-lbl">Сегодня</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="builder">
+          <span class="nav-ic">🧩</span>
+          <span class="nav-lbl">Собрать</span>
+          <span id="nav-builder-badge" class="nav-badge builder-badge hidden">0</span>
         </button>
         <button type="button" class="nav-item" data-tab="closet">
           <span class="nav-ic">👗</span>

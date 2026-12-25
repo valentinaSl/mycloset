@@ -110,6 +110,13 @@ const state = {
   closetCat: 'all',
   closetSub: 'all',
   closetQuery: '',
+  builderItemIds: [],
+  builderView: 'collage', // 'collage' | 'grid'
+  builderCat: 'all',
+  builderQuery: '',
+  builderCleanOnly: true,
+  builderOccasion: 'универ',
+  builderTitle: '',
   ideasMode: 'capsule_gaps',
   ideasFilter: 'all',
   ideasSummary: '',
@@ -365,6 +372,7 @@ function renderAll() {
   renderTodayMeta();
   renderOutfits();
   renderSavedOutfits();
+  renderBuilder();
   renderCloset();
   renderLaundry();
   renderIdeas();
@@ -395,8 +403,16 @@ function switchTab(tab) {
   state.activeTab = tab;
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
   document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.tab === tab));
-  const titles = { today: 'на сегодня', closet: 'мой шкаф', laundry: 'стирка', ideas: 'идеи и поиск' };
+  const titles = {
+    today: 'на сегодня',
+    builder: 'свой образ',
+    closet: 'мой шкаф',
+    laundry: 'стирка',
+    ideas: 'идеи и поиск'
+  };
   $('topbar-subtitle').textContent = titles[tab] || 'мой шкаф';
+  $('fab-add')?.classList.toggle('hidden', tab === 'builder');
+  if (tab === 'builder') renderBuilder();
   window.scrollTo(0, 0);
 }
 
@@ -2680,9 +2696,9 @@ function renderOutfits() {
           <div class="empty-ic">✨</div>
           <h3>Готова к подбору</h3>
           <p>Выбери день (Сегодня / Завтра), время, повод и при желании напиши «без сумки» или «без каблуков» — покажу один точный образ, где любую вещь можно заменить или докинуть вручную.</p>
-          <button type="button" class="btn btn-soft btn-md" id="empty-manual-outfit-btn" style="margin-top:6px">＋ Собрать образ вручную</button>
+          <button type="button" class="btn btn-soft btn-md" id="empty-manual-outfit-btn" style="margin-top:6px">🧩 Собрать образ самой</button>
         </div>`;
-      $('empty-manual-outfit-btn')?.addEventListener('click', openExtraItemModal);
+      $('empty-manual-outfit-btn')?.addEventListener('click', () => switchTab('builder'));
     }
     return;
   }
@@ -6683,6 +6699,582 @@ function enterDemoMode() {
 }
 
 $('demo-mode-btn')?.addEventListener('click', enterDemoMode);
+
+// -------- TAB 2: MANUAL OUTFIT BUILDER («Собрать») --------
+
+const builderCollageCache = new Map();
+let builderCollageEpoch = 0;
+
+function getBuilderCategoryKey(it) {
+  if (!it) return 'accessory';
+  if (isOpticalGlasses(it) || isSunGlasses(it)) return 'glasses';
+  return getDisplayCategoryKey(it);
+}
+
+function getBuilderPieces() {
+  const byId = new Map(state.items.map((i) => [i.id, i]));
+  const cleanIds = [];
+  const pieces = [];
+  const seen = new Set();
+  for (const id of state.builderItemIds || []) {
+    if (seen.has(id)) continue;
+    const it = byId.get(id);
+    if (!it) continue;
+    seen.add(id);
+    cleanIds.push(id);
+    pieces.push(it);
+  }
+  state.builderItemIds = cleanIds;
+  return pieces;
+}
+
+function updateBuilderNavBadge(count) {
+  const badge = $('nav-builder-badge');
+  if (!badge) return;
+  if (count > 0) {
+    badge.textContent = String(count);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function pluralizePieces(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} вещь`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} вещи`;
+  return `${n} вещей`;
+}
+
+function buildManualOutfitObject(pieces) {
+  const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
+  const occasion = state.builderOccasion || 'универ';
+  const c = parseMoodConstraints('');
+  const effTemp = slice.effTemp ?? 20;
+  const needOuter = effTemp <= 19 || slice.eveningTemp <= 17 || (slice.rainProb ?? 0) >= 45;
+  const summary = summarizeOutfit(pieces, slice, c, occasion, needOuter);
+  const customTitle = (state.builderTitle || '').trim();
+  const visibleColors = [
+    ...new Set(pieces.filter((p) => !isPerfume(p) && !isOpticalGlasses(p)).flatMap((p) => p.colors || []))
+  ].slice(0, 2);
+  summary.title = customTitle || (visibleColors.length ? `Свой образ · ${visibleColors.join(' + ')}` : 'Свой образ');
+  return summary;
+}
+
+async function renderBuilderCollagePreview(pieces) {
+  const box = $('builder-collage-box');
+  const img = $('builder-collage-img');
+  if (!box || !img) return;
+  if (!pieces.length) return;
+
+  const key = pieces.map((p) => `${p.id}:${getImgSrcKey(getItemImg(p))}`).join('|');
+  const cached = builderCollageCache.get(key);
+  if (cached) {
+    img.src = cached;
+    box.classList.remove('is-rendering');
+    return;
+  }
+
+  const epoch = ++builderCollageEpoch;
+  box.classList.add('is-rendering');
+  try {
+    const cutouts = await buildCutoutsForPieces(pieces, 380);
+    if (epoch !== builderCollageEpoch) return;
+    const W = 640;
+    const H = 800;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    drawOutfitFlatLayComposition(ctx, W, H, pieces, cutouts, { reserveFooter: false });
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    if (epoch !== builderCollageEpoch) return;
+    if (builderCollageCache.size > 40) {
+      const oldest = builderCollageCache.keys().next().value;
+      if (oldest) builderCollageCache.delete(oldest);
+    }
+    builderCollageCache.set(key, dataUrl);
+    img.src = dataUrl;
+  } catch (err) {
+    console.warn('Builder collage preview error:', err);
+  } finally {
+    if (epoch === builderCollageEpoch) box.classList.remove('is-rendering');
+  }
+}
+
+function renderBuilderStage(pieces) {
+  const count = pieces.length;
+  updateBuilderNavBadge(count);
+
+  const countBadge = $('builder-count-badge');
+  if (countBadge) countBadge.textContent = pluralizePieces(count);
+  $('builder-clear-btn')?.classList.toggle('hidden', count === 0);
+
+  document.querySelectorAll('#builder-view-switch [data-builder-view]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.builderView === state.builderView)
+  );
+
+  const emptyEl = $('builder-empty-stage');
+  const collageBox = $('builder-collage-box');
+  const gridBox = $('builder-grid-box');
+  const stripEl = $('builder-selected-strip');
+  const metaBox = $('builder-meta-box');
+  const actionsBox = $('builder-actions-box');
+
+  if (!count) {
+    emptyEl?.classList.remove('hidden');
+    collageBox?.classList.add('hidden');
+    gridBox?.classList.add('hidden');
+    stripEl?.classList.add('hidden');
+    metaBox?.classList.add('hidden');
+    actionsBox?.classList.add('hidden');
+    return;
+  }
+
+  emptyEl?.classList.add('hidden');
+  stripEl?.classList.remove('hidden');
+  metaBox?.classList.remove('hidden');
+  actionsBox?.classList.remove('hidden');
+
+  if (state.builderView === 'collage') {
+    collageBox?.classList.remove('hidden');
+    gridBox?.classList.add('hidden');
+    renderBuilderCollagePreview(pieces);
+  } else {
+    collageBox?.classList.add('hidden');
+    gridBox?.classList.remove('hidden');
+    if (gridBox) {
+      const colsClass = pieces.length === 2 ? 'cols-2' : '';
+      gridBox.className = `collage-grid builder-grid-box ${colsClass}`;
+      gridBox.innerHTML = pieces
+        .map(
+          (p) => `
+          <div class="collage-item ${p.in_laundry ? 'in-laundry-tile' : ''}" data-builder-open="${esc(p.id)}">
+            <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" loading="lazy" />
+            <span class="collage-role-pill">${esc(getDisplayCategoryLabel(p))}</span>
+            ${p.in_laundry ? `<span class="collage-laundry-tag">🧺 в стирке</span>` : ''}
+            <div class="collage-item-actions">
+              <button type="button" class="collage-mini-btn remove" data-builder-remove="${esc(p.id)}" title="Убрать из образа">✕</button>
+            </div>
+            <span class="collage-item-lbl">${esc(p.name)}</span>
+          </div>`
+        )
+        .join('');
+    }
+  }
+
+  if (stripEl) {
+    stripEl.innerHTML = pieces
+      .map(
+        (p) => `
+        <div class="builder-sel-chip ${p.in_laundry ? 'is-laundry' : ''}">
+          <img src="${esc(getItemImg(p))}" alt="${esc(p.name)}" data-builder-open="${esc(p.id)}" />
+          <span class="builder-sel-chip-name" data-builder-open="${esc(p.id)}">${esc(p.name)}</span>
+          <button type="button" class="builder-sel-chip-del" data-builder-remove="${esc(p.id)}" aria-label="Убрать ${esc(p.name)}">✕</button>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Live weather, Sanzo Wada palette & gentle hints
+  const visiblePieces = pieces.filter((p) => !isPerfume(p) && !isOpticalGlasses(p));
+  const paletteHexes = visiblePieces.map((p) => p.color_hex).filter(Boolean);
+  const sanzoMatch = paletteHexes.length >= 2 ? findOutfitSanzoPalette(paletteHexes) : null;
+  const sanzoBox = $('builder-sanzo-box');
+  if (sanzoBox) {
+    sanzoBox.innerHTML = sanzoMatch?.paletteHexes?.length
+      ? `<div class="sanzo-palette-dots" title="Сочетание по Sanzo Wada">
+          <span>🎨 Sanzo Wada #${esc(sanzoMatch.comboId)}</span>
+          ${sanzoMatch.paletteHexes.map((hex) => `<i style="background:${esc(hex)}" title="${esc(hex)}"></i>`).join('')}
+        </div>`
+      : '';
+  }
+
+  const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
+  const weatherEl = $('builder-weather-line');
+  if (weatherEl) {
+    if (slice?.shortText) {
+      const effTemp = slice.effTemp ?? 20;
+      const hasOuter = pieces.some((p) => p.category === 'outerwear');
+      let hint = '';
+      if (effTemp <= 18 && !hasOuter) hint = ' · может быть прохладно без верхней одежды';
+      else if (effTemp >= 25 && hasOuter) hint = ' · для такой жары верхний слой может быть лишним';
+      weatherEl.textContent = `🌤️ ${slice.shortText}${hint}`;
+      weatherEl.classList.remove('hidden');
+    } else {
+      weatherEl.classList.add('hidden');
+    }
+  }
+
+  const warnParts = [];
+  const inLaundry = pieces.filter((p) => p.in_laundry);
+  if (inLaundry.length) {
+    warnParts.push(`🧺 В стирке сейчас: ${inLaundry.map((p) => p.name).join(', ')}`);
+  }
+  const conflictPairs = [];
+  for (let i = 0; i < pieces.length; i++) {
+    for (let j = i + 1; j < pieces.length; j++) {
+      if (isRuleBlockedPair(pieces[i], pieces[j])) {
+        conflictPairs.push(`«${pieces[i].name}» + «${pieces[j].name}»`);
+      }
+    }
+  }
+  if (conflictPairs.length) {
+    warnParts.push(`💡 Раньше отмечала как несочетаемые: ${conflictPairs.slice(0, 2).join(', ')}`);
+  }
+  const warnEl = $('builder-warn-line');
+  if (warnEl) {
+    if (warnParts.length) {
+      warnEl.textContent = warnParts.join(' · ');
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
+  }
+
+  document.querySelectorAll('#builder-occasion-chips [data-builder-occ]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.builderOcc === state.builderOccasion)
+  );
+  const titleInput = $('builder-title-input');
+  if (titleInput && titleInput.value !== state.builderTitle) {
+    titleInput.value = state.builderTitle;
+  }
+}
+
+function renderBuilderPicker(selectedPieces) {
+  const grid = $('builder-picker-grid');
+  if (!grid) return;
+
+  const selectedIds = new Set(selectedPieces.map((p) => p.id));
+
+  // Update clean-only toggle
+  const cleanToggle = $('builder-clean-toggle');
+  if (cleanToggle) {
+    cleanToggle.classList.toggle('active', state.builderCleanOnly);
+    cleanToggle.textContent = state.builderCleanOnly ? '✨ Только чистые' : '🧺 Весь шкаф';
+  }
+
+  // Count selected per builder category for chip badges
+  const catCounts = {};
+  for (const p of selectedPieces) {
+    const k = getBuilderCategoryKey(p);
+    catCounts[k] = (catCounts[k] || 0) + 1;
+  }
+  document.querySelectorAll('#builder-cat-chips [data-builder-cat]').forEach((btn) => {
+    const cat = btn.dataset.builderCat;
+    btn.classList.toggle('active', cat === state.builderCat);
+    if (!btn.dataset.baseLabel) btn.dataset.baseLabel = btn.textContent.trim();
+    const n = cat === 'all' ? 0 : catCounts[cat] || 0;
+    btn.innerHTML = n > 0
+      ? `${esc(btn.dataset.baseLabel)}<span class="builder-cat-count">${n}</span>`
+      : esc(btn.dataset.baseLabel);
+  });
+
+  const q = (state.builderQuery || '').trim().toLowerCase();
+  let list = state.items.filter((it) => !state.builderCleanOnly || !it.in_laundry || selectedIds.has(it.id));
+  if (state.builderCat && state.builderCat !== 'all') {
+    list = list.filter((it) => getBuilderCategoryKey(it) === state.builderCat);
+  }
+  if (q) {
+    list = list.filter((it) => {
+      const hay = [
+        it.name,
+        it.subcategory,
+        getDisplayCategoryLabel(it),
+        CAT_LABELS[it.category],
+        ...(it.colors || []),
+        ...(it.styles || []),
+        it.notes
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  // Keep selected items easy to spot, clean items first, favorites boosted
+  const catOrder = { top: 1, bottom: 2, dress: 3, outerwear: 4, shoes: 5, bag: 6, glasses: 7, hair: 8, jewelry: 9, perfume: 10, socks: 11, accessory: 12 };
+  list.sort((a, b) => {
+    const la = Number(Boolean(a.in_laundry));
+    const lb = Number(Boolean(b.in_laundry));
+    if (la !== lb) return la - lb;
+    const ca = catOrder[getBuilderCategoryKey(a)] || 99;
+    const cb = catOrder[getBuilderCategoryKey(b)] || 99;
+    if (ca !== cb) return ca - cb;
+    return Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
+  });
+
+  if (!list.length) {
+    grid.innerHTML = state.items.length === 0
+      ? `<div class="empty-state" style="grid-column:1/-1">
+          <div class="empty-ic">👗</div>
+          <h3>Шкаф пока пустой</h3>
+          <p>Добавь вещи во вкладке «Шкаф», и здесь сможешь собирать из них любые образы.</p>
+        </div>`
+      : `<p class="muted-sm" style="grid-column:1/-1;text-align:center;padding:22px 10px">В этой категории ничего не нашлось${state.builderCleanOnly ? ' — попробуй выключить «Только чистые» или сменить фильтр' : ''}.</p>`;
+    return;
+  }
+
+  grid.innerHTML = list
+    .map((it) => {
+      const isSel = selectedIds.has(it.id);
+      return `
+        <button type="button" class="builder-pick-card ${isSel ? 'is-selected' : ''} ${it.in_laundry ? 'is-laundry' : ''}" data-builder-toggle="${esc(it.id)}">
+          <div class="builder-pick-img-wrap">
+            <img src="${esc(getItemImg(it))}" alt="${esc(it.name)}" loading="lazy" />
+            <span class="builder-pick-check" aria-hidden="true">✓</span>
+            ${it.in_laundry ? `<span class="builder-pick-laundry">🧺</span>` : ''}
+          </div>
+          <span class="builder-pick-name">${esc(it.name)}</span>
+        </button>`;
+    })
+    .join('');
+}
+
+function renderBuilder() {
+  const pieces = getBuilderPieces();
+  renderBuilderStage(pieces);
+  renderBuilderPicker(pieces);
+}
+
+function toggleBuilderItem(itemId) {
+  const idx = state.builderItemIds.indexOf(itemId);
+  if (idx >= 0) {
+    state.builderItemIds.splice(idx, 1);
+  } else {
+    state.builderItemIds.push(itemId);
+  }
+  renderBuilder();
+}
+
+function autofillBuilderOutfit() {
+  const pieces = getBuilderPieces();
+  const inOutfit = new Set(pieces.map((p) => p.id));
+  const cleanPool = state.items.filter((i) => !i.in_laundry && !inOutfit.has(i.id));
+  if (!cleanPool.length) {
+    showToast('Нет свободных чистых вещей для дополнения');
+    return;
+  }
+
+  const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
+  const occasion = state.builderOccasion || 'универ';
+  const c = parseMoodConstraints('');
+  const effTemp = slice.effTemp ?? 20;
+  const needOuter = effTemp <= 19 || slice.eveningTemp <= 17 || (slice.rainProb ?? 0) >= 45;
+
+  const working = [...pieces];
+  const added = [];
+
+  const pickBestFrom = (candidates) => {
+    const valid = candidates.filter(
+      (cand) =>
+        !inOutfit.has(cand.id) &&
+        !isLayerConflict(working, cand) &&
+        !working.some((ex) => isRuleBlockedPair(ex, cand))
+    );
+    if (!valid.length) return null;
+    const ranked = valid
+      .map((it) => ({ it, sc: scoreCandidate(it, working, c, slice, occasion, 1.5, null, true) }))
+      .sort((a, b) => b.sc - a.sc);
+    return ranked[0]?.it || null;
+  };
+
+  const addIfChosen = (chosen) => {
+    if (!chosen) return;
+    working.push(chosen);
+    inOutfit.add(chosen.id);
+    added.push(chosen);
+  };
+
+  const hasDress = working.some((p) => p.category === 'dress');
+  if (!hasDress && !working.some((p) => p.category === 'top')) {
+    addIfChosen(pickBestFrom(cleanPool.filter((i) => i.category === 'top')));
+  }
+  if (!hasDress && !working.some((p) => p.category === 'bottom')) {
+    addIfChosen(pickBestFrom(cleanPool.filter((i) => i.category === 'bottom')));
+  }
+  if (needOuter && !working.some((p) => p.category === 'outerwear')) {
+    addIfChosen(pickBestFrom(cleanPool.filter((i) => i.category === 'outerwear')));
+  }
+  if (!working.some((p) => p.category === 'shoes')) {
+    addIfChosen(pickBestFrom(cleanPool.filter((i) => i.category === 'shoes')));
+  }
+  if (occasion !== 'спорт' && !working.some((p) => p.category === 'bag')) {
+    let bags = cleanPool.filter((i) => i.category === 'bag');
+    if (occasion === 'универ') {
+      const bigBags = bags.filter((bg) => getBagVolume(bg) === 'large');
+      if (bigBags.length) bags = bigBags;
+    }
+    addIfChosen(pickBestFrom(bags));
+  }
+  if (occasion === 'универ' && !working.some(isOpticalGlasses)) {
+    addIfChosen(pickBestFrom(cleanPool.filter(isOpticalGlasses)));
+  }
+  if (!working.some(isPerfume)) {
+    addIfChosen(pickBestFrom(cleanPool.filter(isPerfume)));
+  }
+
+  if (!added.length) {
+    showToast('Все основные слоты уже в образе! Можешь докинуть аксессуары вручную ✨', 2600);
+    return;
+  }
+
+  state.builderItemIds = working.map((p) => p.id);
+  renderBuilder();
+  showToast(`✨ Дополнила образ: ${added.map((a) => a.name).join(', ')}`, 3200);
+}
+
+$('builder-view-switch')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-builder-view]');
+  if (!btn) return;
+  state.builderView = btn.dataset.builderView || 'collage';
+  renderBuilderStage(getBuilderPieces());
+});
+
+$('builder-clear-btn')?.addEventListener('click', () => {
+  state.builderItemIds = [];
+  state.builderTitle = '';
+  const titleInput = $('builder-title-input');
+  if (titleInput) titleInput.value = '';
+  renderBuilder();
+  showToast('Очистила холст ✨', 1600);
+});
+
+$('builder-title-input')?.addEventListener('input', (e) => {
+  state.builderTitle = e.target.value || '';
+});
+
+$('builder-occasion-chips')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-builder-occ]');
+  if (!btn) return;
+  state.builderOccasion = btn.dataset.builderOcc || 'универ';
+  document.querySelectorAll('#builder-occasion-chips [data-builder-occ]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.builderOcc === state.builderOccasion)
+  );
+});
+
+$('builder-clean-toggle')?.addEventListener('click', () => {
+  state.builderCleanOnly = !state.builderCleanOnly;
+  renderBuilderPicker(getBuilderPieces());
+});
+
+$('builder-search')?.addEventListener('input', (e) => {
+  state.builderQuery = e.target.value || '';
+  renderBuilderPicker(getBuilderPieces());
+});
+
+$('builder-cat-chips')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-builder-cat]');
+  if (!btn) return;
+  state.builderCat = btn.dataset.builderCat || 'all';
+  renderBuilderPicker(getBuilderPieces());
+});
+
+$('builder-picker-grid')?.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-builder-toggle]');
+  if (!card) return;
+  toggleBuilderItem(card.dataset.builderToggle);
+});
+
+$('tab-builder')?.addEventListener('click', (e) => {
+  const rm = e.target.closest('[data-builder-remove]');
+  if (rm) {
+    e.stopPropagation();
+    toggleBuilderItem(rm.dataset.builderRemove);
+    return;
+  }
+  const openBtn = e.target.closest('[data-builder-open]');
+  if (openBtn) {
+    openItemDetail(openBtn.dataset.builderOpen);
+  }
+});
+
+$('builder-autofill-btn')?.addEventListener('click', autofillBuilderOutfit);
+
+$('builder-collage-btn')?.addEventListener('click', () => {
+  const pieces = getBuilderPieces();
+  if (!pieces.length) return;
+  openCollageModal(buildManualOutfitObject(pieces));
+});
+
+$('builder-save-btn')?.addEventListener('click', async () => {
+  const pieces = getBuilderPieces();
+  if (!pieces.length) return;
+  const btn = $('builder-save-btn');
+  btn.disabled = true;
+  try {
+    const manualOutfit = buildManualOutfitObject(pieces);
+    const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
+    const payload = {
+      user_id: state.user.id,
+      title: manualOutfit.title,
+      occasion: state.builderOccasion || 'универ',
+      item_ids: manualOutfit.item_ids,
+      reason: manualOutfit.why_it_works || 'Собранный вручную образ',
+      weather_summary: slice.shortText || '',
+      favorite: true
+    };
+    const saved = state.isDemo
+      ? { ...payload, id: 'demo-outfit-' + Date.now(), created_at: new Date().toISOString() }
+      : await saveOutfit(payload);
+    state.outfits.unshift(saved);
+    renderSavedOutfits();
+    showToast('Свой образ сохранён в любимые 💖', 2600);
+  } catch (err) {
+    showToast('Ошибка сохранения: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('builder-wear-btn')?.addEventListener('click', async () => {
+  const pieces = getBuilderPieces();
+  if (!pieces.length) return;
+  const btn = $('builder-wear-btn');
+  btn.disabled = true;
+  try {
+    const manualOutfit = buildManualOutfitObject(pieces);
+    const autoLaundered = state.isDemo ? [] : await markItemsWorn(pieces);
+    const nowIso = new Date().toISOString();
+    pieces.forEach((p) => {
+      p.wear_count = (p.wear_count || 0) + 1;
+      p.wears_since_wash = (p.wears_since_wash || 0) + 1;
+      p.last_worn_at = nowIso;
+      const maxW = Number(p.max_wears ?? 2);
+      if (maxW > 0 && p.wears_since_wash >= maxW) {
+        p.in_laundry = true;
+        p.laundry_since = nowIso;
+        if (state.isDemo) autoLaundered.push(p.name);
+      }
+    });
+    if (!state.isDemo) {
+      const slice = getWeatherSlice(state.weather, state.selectedDay, state.selectedSlot);
+      const saved = await saveOutfit({
+        user_id: state.user.id,
+        title: manualOutfit.title,
+        occasion: state.builderOccasion || 'универ',
+        item_ids: manualOutfit.item_ids,
+        reason: manualOutfit.why_it_works || 'Собранный вручную образ',
+        weather_summary: slice.shortText || '',
+        worn_date: nowIso.slice(0, 10),
+        favorite: false
+      });
+      state.outfits.unshift(saved);
+    }
+    renderAll();
+    showToast(
+      autoLaundered.length
+        ? `Отметила образ! 🧺 В стирку уехало: ${autoLaundered.join(', ')}`
+        : 'Крутой образ! Отметила надетым и обновила счётчик носок ✨',
+      3600
+    );
+  } catch (err) {
+    showToast('Ошибка: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // -------- INIT --------
 
